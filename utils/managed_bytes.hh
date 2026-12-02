@@ -238,24 +238,22 @@ private:
         store_words(reinterpret_cast<uintptr_t>(ptr), uint64_t(size) | uint64_t(uint8_t(inline_size)) << 56);
     }
 
-    // Stores an inline value of n <= max_inline_size bytes from p.
+    struct words {
+        uint64_t lo;
+        uint64_t hi;
+    };
+
+    // Returns whether a 16-byte read from p would cross into the next page.
+    static bool read_crosses_page(const bytes_view::value_type* p) noexcept {
+        // Memory protection works on whole pages, so if p is readable, the rest
+        // of its page is too. The check assumes 4 KiB pages, the smallest size,
+        // so it also holds for larger ones.
+        return (reinterpret_cast<uintptr_t>(p) & 4095) > 4096 - 16;
+    }
+
+    // Reads 16 bytes from p. The read must not cross into the next page.
     [[gnu::no_sanitize_address]]
-    void set_inline(const bytes_view::value_type* p, size_t n) noexcept {
-        // Reads 16 bytes from p whatever n is, so that building the value takes
-        // no branches on n. The bytes past n land in the unused part of
-        // inline_data, which nothing reads. Reading past the value is safe as
-        // long as the read stays within the page holding p: memory protection
-        // works on whole pages, so if p is readable, the rest of its page is too.
-        // The check assumes 4 KiB pages, the smallest size, so it also holds
-        // for larger ones.
-        if (n == 0) {
-            // An empty view may point anywhere, even to an unmapped page.
-            p = empty_inline_source;
-        }
-        if ((reinterpret_cast<uintptr_t>(p) & 4095) > 4096 - 16) [[unlikely]] {
-            // The read would cross into the next page, which may be unmapped.
-            return set_inline_near_page_end(p, n);
-        }
+    static words read_words(const bytes_view::value_type* p) noexcept {
         // The 16 bytes may extend past the object p points to, which C++ leaves
         // undefined. When the compiler sees that object (e.g. a string literal),
         // it folds the reads and treats the bytes past it as poison, which wipes
@@ -263,11 +261,26 @@ private:
         // compiler emits plain loads.
         asm("" : "+r"(p));
         // Reads with memcpy in this function, so that no_sanitize_address covers them.
-        uint64_t lo;
-        uint64_t hi;
-        std::memcpy(&lo, p, sizeof(lo));
-        std::memcpy(&hi, p + 8, sizeof(hi));
-        store_words(lo, (hi & (~uint64_t(0) >> 8)) | uint64_t(n) << 56);
+        words w;
+        std::memcpy(&w.lo, p, sizeof(w.lo));
+        std::memcpy(&w.hi, p + 8, sizeof(w.hi));
+        return w;
+    }
+
+    // Stores an inline value of n <= max_inline_size bytes from p.
+    void set_inline(const bytes_view::value_type* p, size_t n) noexcept {
+        // Reads 16 bytes from p whatever n is, so that building the value takes
+        // no branches on n. The bytes past n land in the unused part of
+        // inline_data, which nothing reads.
+        if (n == 0) {
+            // An empty view may point anywhere, even to an unmapped page.
+            p = empty_inline_source;
+        }
+        if (read_crosses_page(p)) [[unlikely]] {
+            return set_inline_near_page_end(p, n);
+        }
+        auto w = read_words(p);
+        store_words(w.lo, (w.hi & (~uint64_t(0) >> 8)) | uint64_t(n) << 56);
     }
 
     alignas(16) static constexpr bytes_view::value_type empty_inline_source[16] = {};
@@ -277,6 +290,33 @@ private:
         alignas(16) bytes_view::value_type tmp[16] = {};
         std::memcpy(tmp, p, n);
         set_inline(tmp, n);
+    }
+
+    // Returns 16 bytes read from p, of which the first n <= max_inline_size are
+    // the value's and the rest are unspecified.
+    static unsigned __int128 read_inline_words(const bytes_view::value_type* p, size_t n) noexcept {
+        if (n == 0) {
+            p = empty_inline_source;
+        }
+        if (read_crosses_page(p)) [[unlikely]] {
+            return read_inline_words_near_page_end(p, n);
+        }
+        auto w = read_words(p);
+        return (unsigned __int128)w.hi << 64 | w.lo;
+    }
+
+    [[gnu::noinline, gnu::cold]]
+    static unsigned __int128 read_inline_words_near_page_end(const bytes_view::value_type* p, size_t n) noexcept {
+        alignas(16) bytes_view::value_type tmp[16] = {};
+        std::memcpy(tmp, p, n);
+        auto w = read_words(tmp);
+        return (unsigned __int128)w.hi << 64 | w.lo;
+    }
+
+    // Stores an inline value of size <= max_inline_size bytes, held in the low
+    // bytes of v; the bytes of v past size land in the unused part of inline_data.
+    void store_inline(unsigned __int128 v, size_t size) noexcept {
+        store_words(uint64_t(v), (uint64_t(v >> 64) & (~uint64_t(0) >> 8)) | uint64_t(size) << 56);
     }
 
     // Constructs the value from v when it does not fit inline or is not contiguous.
@@ -325,6 +365,26 @@ private:
 public:
     using size_type = multi_chunk_blob_storage::size_type;
     struct initialized_later {};
+    struct inline_value {};
+
+    // Returns whether a value of the given size is stored in the object itself.
+    static constexpr bool fits_inline(size_t size) noexcept {
+        return size <= max_inline_size;
+    }
+
+    // Returns the n <= max_inline_size bytes at p in the low bytes of the
+    // result, with the other bytes zero. Reads 16 bytes from p, which is safe
+    // as long as p points to n readable bytes.
+    static unsigned __int128 load_inline(const bytes_view::value_type* p, size_t n) noexcept {
+        return read_inline_words(p, n) & (((unsigned __int128)1 << (8 * n)) - 1);
+    }
+
+    // Constructs an inline value of size <= max_inline_size bytes from the low
+    // bytes of v, with one store. Builders that assemble a small value in
+    // registers use it, so that copies of the value can load it with one load.
+    managed_bytes(inline_value, unsigned __int128 v, size_t size) noexcept {
+        store_inline(v, size);
+    }
 
     constexpr managed_bytes() noexcept {
         if (std::is_constant_evaluated()) {

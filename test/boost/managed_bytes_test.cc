@@ -130,6 +130,42 @@ BOOST_AUTO_TEST_CASE(test_constructor_from_bytes_at_page_end) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_inline_value) {
+    // Builds values from a prefix and bytes read with load_inline(), including
+    // bytes which end close to an inaccessible page.
+    const size_t page = ::sysconf(_SC_PAGESIZE);
+    auto mem = static_cast<int8_t*>(::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    BOOST_REQUIRE(mem != MAP_FAILED);
+    auto unmap = seastar::defer([&] () noexcept { ::munmap(mem, 2 * page); });
+    BOOST_REQUIRE_EQUAL(::mprotect(mem + page, page, PROT_NONE), 0);
+    auto random = tests::random::get_bytes(page);
+    std::memcpy(mem, random.data(), page);
+    for (size_t gap : {0, 1, 7, 8, 15, 16, 100}) {
+        for (size_t prefix_size = 0; prefix_size <= 15; ++prefix_size) {
+            for (size_t n = 0; prefix_size + n <= 15; ++n) {
+                auto src = mem + page - gap - n;
+                unsigned __int128 prefix = 0;
+                std::vector<int8_t> expected;
+                for (size_t i = 0; i < prefix_size; ++i) {
+                    auto c = int8_t(0x40 + i);
+                    prefix |= (unsigned __int128)uint8_t(c) << (8 * i);
+                    expected.push_back(c);
+                }
+                expected.insert(expected.end(), src, src + n);
+                auto v = prefix | managed_bytes::load_inline(src, n) << (8 * prefix_size);
+                auto m = managed_bytes(managed_bytes::inline_value(), v, prefix_size + n);
+                auto expected_bytes = bytes(expected.data(), expected.size());
+                BOOST_CHECK_EQUAL(m.size(), prefix_size + n);
+                BOOST_CHECK_EQUAL(to_bytes(m), expected_bytes);
+                auto copy = m;
+                BOOST_CHECK_EQUAL(to_bytes(copy), expected_bytes);
+                auto moved = std::move(copy);
+                BOOST_CHECK_EQUAL(to_bytes(moved), expected_bytes);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_copy_constructor) {
     fragmenting_allocation_strategy alloc_1(alloc_size);
     fragmenting_allocation_strategy alloc_2(alloc_size + 1);
