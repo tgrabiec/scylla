@@ -202,7 +202,9 @@ public:
     }
 
     ~bytes_ostream() {
-        free_chain(_begin.ptr);
+        if (_begin.ptr) {
+            free_chain(_begin.ptr);
+        }
     }
 
     bytes_ostream& operator=(const bytes_ostream& o) {
