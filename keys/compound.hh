@@ -10,6 +10,7 @@
 
 #include "types/types.hh"
 #include <algorithm>
+#include <optional>
 #include <vector>
 #include <span>
 #include <ranges>
@@ -95,6 +96,46 @@ private:
         }
         return len;
     }
+    // Returns the contiguous bytes of a component, or nullptr if they are fragmented.
+    template<typename T>
+    static const bytes_view::value_type* contiguous_data(const T& val) {
+        if constexpr (FragmentedView<T>) {
+            auto frag = val.current_fragment();
+            return frag.size() == val.size_bytes() ? reinterpret_cast<const bytes_view::value_type*>(frag.data()) : nullptr;
+        } else if constexpr (std::same_as<T, managed_bytes>) {
+            return contiguous_data(managed_bytes_view(val));
+        } else {
+            return reinterpret_cast<const bytes_view::value_type*>(val.data());
+        }
+    }
+    template<typename T>
+    static size_t component_size(const T& val) {
+        if constexpr (FragmentedView<T>) {
+            return val.size_bytes();
+        } else {
+            return val.size();
+        }
+    }
+    // Serializes components whose serialized size, size, fits inline. Returns
+    // nothing if a component is fragmented.
+    template<typename RangeOfSerializedComponents>
+    static std::optional<managed_bytes> serialize_value_inline(RangeOfSerializedComponents&& values, size_t size) {
+        // Assembles the key in a register, so that it is written with one store.
+        unsigned __int128 v = 0;
+        size_t pos = 0;
+        for (auto&& val : values) {
+            auto p = contiguous_data(val);
+            if (!p) {
+                return std::nullopt;
+            }
+            auto n = component_size(val);
+            v |= (unsigned __int128)net::hton(size_type(n)) << (8 * pos);
+            pos += sizeof(size_type);
+            v |= managed_bytes::load_inline(p, n) << (8 * pos);
+            pos += n;
+        }
+        return managed_bytes(managed_bytes::inline_value(), v, size);
+    }
 public:
     managed_bytes serialize_single(const managed_bytes& v) const {
         return serialize_value(std::ranges::subrange(&v, 1+&v));
@@ -112,6 +153,11 @@ public:
             // clean InvalidRequest here rather than a generic server error.
             throw exceptions::invalid_request_exception(format("Key length of {:d} is longer than maximum of {:d}",
                     size, std::numeric_limits<size_type>::max()));
+        }
+        if (managed_bytes::fits_inline(size)) {
+            if (auto b = serialize_value_inline(values, size)) {
+                return std::move(*b);
+            }
         }
         managed_bytes b(managed_bytes::initialized_later(), size);
         serialize_value(values, managed_bytes_mutable_view(b));
