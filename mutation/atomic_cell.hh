@@ -174,7 +174,18 @@ public:
     }
     template <FragmentRange Buffer>
     static managed_bytes make_live(api::timestamp_type timestamp, const Buffer& value) {
-        managed_bytes b(managed_bytes::initialized_later(), live_serialized_size(value.size_bytes()));
+        auto size = live_serialized_size(value.size_bytes());
+        if (managed_bytes::fits_inline(size)) {
+            auto first = value.begin() != value.end() ? bytes_view(*value.begin()) : bytes_view();
+            if (first.size() == value.size_bytes()) [[likely]] {
+                // Assembles the cell in a register, so that it is written with one store.
+                auto v = (unsigned __int128)uint8_t(LIVE_FLAG)
+                        | (unsigned __int128)uint64_t(net::hton(timestamp)) << (8 * timestamp_offset)
+                        | managed_bytes::load_inline(first.data(), first.size()) << (8 * (flags_size + timestamp_size));
+                return managed_bytes(managed_bytes::inline_value(), v, size);
+            }
+        }
+        managed_bytes b(managed_bytes::initialized_later(), size);
         write_live(b, timestamp, value);
         return b;
     }
