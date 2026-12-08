@@ -15,12 +15,18 @@
 
 namespace service {
 
+inline constexpr std::string_view audit_keyspace_name = "audit";
+// The replication factor per DC where the keyspace is created on vnodes.
+inline constexpr unsigned audit_vnode_rf = 3;
+
 // The system keyspaces with an automatic replication factor (auto-RF). Where one uses
 // tablets with rack lists, it replicates to every rack of the DCs it replicates to: the
 // first node of a new rack in such a DC adds the rack. Adding a DC and removing racks are
 // done by hand, with ALTER KEYSPACE.
 inline std::span<const std::string_view> auto_rf_keyspaces() {
-    static constexpr std::array<std::string_view, 0> keyspaces{};
+    static constexpr auto keyspaces = std::to_array<std::string_view>({
+        audit_keyspace_name,
+    });
     return keyspaces;
 }
 

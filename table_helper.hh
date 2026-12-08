@@ -105,6 +105,14 @@ public:
                                    sstring replication_factor, service::query_state& qs, std::vector<table_helper*> tables, std::optional<unsigned int> initial_tablets = std::nullopt,
                                    std::optional<db::tablet_options> per_table_tablet_options = std::nullopt);
 
+    // Sets up one of the system keyspaces with an automatic replication factor (auto-RF).
+    // Where new keyspaces default to tablets, or another auto-RF keyspace uses tablets with
+    // rack lists, the keyspace is created on tablets with every rack of every DC, and the
+    // first node of a new rack in one of its DCs adds the rack; otherwise it is created on
+    // vnodes with `vnode_strategy` and `vnode_rf` per DC.
+    static future<> setup_auto_rf_keyspace(cql3::query_processor& qp, service::migration_manager& mm, std::string_view keyspace_name,
+                                           sstring vnode_strategy, unsigned vnode_rf, service::query_state& qs, std::vector<table_helper*> tables);
+
     /**
      * Makes a monotonically increasing value in 100ns ("nanos") based on the given time
      * stamp and the "nanos" value of the previous event.

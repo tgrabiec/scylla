@@ -20,7 +20,11 @@
 #include "replica/database.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
+#include "gms/feature_service.hh"
+#include "db/config.hh"
 #include "locator/tablets.hh"
+#include "locator/abstract_replication_strategy.hh"
+#include "service/auto_rf_keyspaces.hh"
 
 static logging::logger tlogger("table_helper");
 
@@ -282,4 +286,32 @@ future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migrat
             tlogger.info("Concurrent operation is detected while creating tables for {} keyspace, retrying.", keyspace_name);
         }
     }
+}
+
+future<> table_helper::setup_auto_rf_keyspace(cql3::query_processor& qp, service::migration_manager& mm, std::string_view keyspace_name,
+                                              sstring vnode_strategy, unsigned vnode_rf, service::query_state& qs, std::vector<table_helper*> tables) {
+    // Tablets where new keyspaces default to them, or where another auto-RF keyspace already
+    // uses a rack list, so that the auto-RF keyspaces stay alike. Otherwise the keyspace is
+    // created on vnodes with a fixed replication factor, as before.
+    const auto& cfg = qp.db().get_config();
+    const auto& feat = qp.db().features();
+    const bool features_enabled = feat.auto_replication_factor && feat.rack_list_rf && feat.tablets;
+    const bool wants_tablets = cfg.enable_tablets_by_default() || std::ranges::any_of(service::auto_rf_keyspaces(), [&] (std::string_view name) {
+        const auto ks = qp.db().try_find_keyspace(name);
+        return ks && ks->metadata()->uses_tablets() && locator::uses_rack_list_exclusively(ks->metadata()->strategy_options());
+    });
+    const bool use_tablets = features_enabled && wants_tablets;
+    if (!use_tablets) {
+        // Once per node: system_traces is set up on every shard.
+        if (this_shard_id() == 0 && !qp.db().has_keyspace(keyspace_name) && wants_tablets) {
+            tlogger.warn("Creating keyspace {} on vnodes with a fixed replication factor: the cluster features it needs on tablets "
+                         "are not all enabled yet (upgrade in progress?). The keyspace stays on vnodes once created.", keyspace_name);
+        }
+        return setup_keyspace(qp, mm, keyspace_name, std::move(vnode_strategy), std::to_string(vnode_rf), qs, std::move(tables));
+    }
+    db::tablet_options options;
+    options.min_per_shard_tablet_count = 1;
+    // Every rack which exists now; the first node of a new rack in one of the keyspace's DCs
+    // adds it later (see plan_rf_adjustments() in service/tablet_allocator.cc).
+    return setup_keyspace(qp, mm, keyspace_name, "org.apache.cassandra.locator.NetworkTopologyStrategy", std::to_string(vnode_rf), qs, std::move(tables), 0, std::move(options));
 }
