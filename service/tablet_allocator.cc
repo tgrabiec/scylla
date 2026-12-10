@@ -556,6 +556,49 @@ struct hash<migration_tablet_set> {
 
 namespace service {
 
+// The change setting the rack lists of `ks_md` to `new_options`.
+static auto_rf_change make_rack_list_change(const data_dictionary::keyspace_metadata& ks_md,
+        locator::replication_strategy_config_options new_options) {
+    cql3::statements::property_definitions::extended_map_type replication;
+    replication["class"] = sstring("NetworkTopologyStrategy");
+    for (const auto& [dc, rf] : new_options) {
+        replication[dc] = locator::replication_factor_data(rf).get_rack_list();
+    }
+    cql3::statements::ks_prop_defs props;
+    props.add_property(cql3::statements::ks_prop_defs::KW_REPLICATION, replication);
+    // Without the option, the change would set durable_writes back to its default.
+    props.add_property(cql3::statements::ks_prop_defs::KW_DURABLE_WRITES, ks_md.durable_writes() ? "true" : "false");
+    return auto_rf_change{.new_options = std::move(new_options), .props = props.flattened()};
+}
+
+std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspace_metadata& ks_md,
+        const sstring& dc, const sstring& rack) {
+    const auto& options = ks_md.strategy_options();
+    if (!ks_md.uses_tablets() || !locator::uses_rack_list_exclusively(options)) {
+        return std::nullopt;
+    }
+    auto it = options.find(dc);
+    if (it == options.end()) {
+        return std::nullopt;
+    }
+    auto racks = locator::replication_factor_data(it->second).get_rack_list();
+    if (racks.empty() || std::ranges::contains(racks, rack)) {
+        return std::nullopt;
+    }
+    racks.push_back(rack);
+    auto new_options = options;
+    new_options[dc] = std::move(racks);
+    return make_rack_list_change(ks_md, std::move(new_options));
+}
+
+bool rack_has_token_owner(const topology& topo, const sstring& dc, const sstring& rack) {
+    return std::ranges::any_of(topo.normal_nodes, [&] (const auto& e) {
+        const auto& [id, rs] = e;
+        return rs.datacenter == dc && rs.rack == rack && rs.ring && !rs.ring->tokens.empty()
+                && !topo.excluded_tablet_nodes.contains(id);
+    });
+}
+
 // Subtract right from left. The result contains only keys from left.
 std::unordered_map<sstring, std::vector<sstring>> subtract_replication(const std::unordered_map<sstring, std::vector<sstring>>& left, const std::unordered_map<sstring, std::vector<sstring>>& right) {
     std::unordered_map<sstring, std::vector<sstring>> res;
@@ -1753,9 +1796,17 @@ public:
         if (!ongoing_rf_change()) {
             co_return res;
         }
+        std::vector<db::system_keyspace::topology_requests_entry> adjustments;
 
         for (const auto& request_id : _topology->ongoing_rf_changes) {
             auto req_entry = co_await _sys_ks->get_topology_request_entry(request_id);
+            if (std::holds_alternative<service::global_topology_request>(req_entry.request_type)
+                    && std::get<service::global_topology_request>(req_entry.request_type) == service::global_topology_request::adjust_rf_post_join) {
+                if (!req_entry.done) {
+                    adjustments.push_back(std::move(req_entry));
+                }
+                continue;
+            }
             sstring ks_name = *req_entry.new_keyspace_rf_change_ks_name;
 
             if (!_db.has_keyspace(ks_name)) {
@@ -1849,8 +1900,28 @@ public:
                 dst.insert(dst.end(), std::make_move_iterator(actions.begin()), std::make_move_iterator(actions.end()));
             }
         }
+        co_await plan_rf_adjustments(plan, adjustments);
         mplan.set_rf_change_plan(std::move(plan));
         co_return res;
+    }
+
+    // The node of adjust_rf_post_join request `entry`, unless it is no longer a member.
+    const replica_state* adjustment_node(const db::system_keyspace::topology_requests_entry& entry) const {
+        const auto* node = _topology->find(raft::server_id(entry.target_host.value_or(utils::UUID{})));
+        return node ? &node->second : nullptr;
+    }
+
+    // Completes the adjust_rf_post_join requests `adjustments`, one per round, and the join
+    // requests of their nodes.
+    future<> plan_rf_adjustments(keyspace_rf_change_plan& plan, const std::vector<db::system_keyspace::topology_requests_entry>& adjustments) {
+        if (!adjustments.empty() && !plan.completion) {
+            const auto* node = adjustment_node(adjustments.front());
+            plan.adjustment_completion = rf_adjustment_completion_info{
+                .request_id = adjustments.front().id,
+                .join_request_id = node ? std::optional(node->request_id) : std::nullopt,
+            };
+        }
+        co_return;
     }
 
     plan_generator make_rf_change_plan(dc_rack_plan_state& state, migration_plan& plan, node_load_map& nodes, std::vector<rf_change_action> actions) {

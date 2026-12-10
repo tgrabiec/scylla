@@ -28,6 +28,10 @@ class tablet_aware_replication_strategy;
 class network_topology_strategy;
 }
 
+namespace data_dictionary {
+class keyspace_metadata;
+}
+
 namespace service {
 
 class topology;
@@ -236,19 +240,47 @@ struct rf_change_abort_info {
     locator::replication_strategy_config_options current_replication;
 };
 
+// An RF change adding a rack to an auto-RF keyspace.
+struct auto_rf_change {
+    locator::replication_strategy_config_options new_options;
+    // The change as ALTER KEYSPACE would request it.
+    std::map<sstring, sstring> props;
+};
+
+// Completion of an adjust_rf_post_join request and of its node's join request.
+struct rf_adjustment_completion_info {
+    utils::UUID request_id;
+    std::optional<utils::UUID> join_request_id;
+};
+
 struct keyspace_rf_change_plan {
     std::optional<rf_change_completion_info> completion;
     std::vector<rf_change_abort_info> aborts;
+    // Set only without `completion`: each removes its request from ongoing_rf_changes, which
+    // overwrites the set, and two overwrites in one command would merge into their union.
+    std::optional<rf_adjustment_completion_info> adjustment_completion;
 
-    size_t size() const { return (completion ? 1 : 0) + aborts.size(); };
+    size_t size() const { return (completion ? 1 : 0) + aborts.size() + (adjustment_completion ? 1 : 0); };
 
     void merge(keyspace_rf_change_plan&& other) {
         if (!completion) {
             completion = std::move(other.completion);
         }
         std::move(other.aborts.begin(), other.aborts.end(), std::back_inserter(aborts));
+        if (!adjustment_completion) {
+            adjustment_completion = std::move(other.adjustment_completion);
+        }
     }
 };
+
+// The change adding rack `rack` of DC `dc` to `ks_md`, unless the keyspace does not replicate to
+// the DC or lists the rack already. A keyspace created on vnodes, or given a numeric RF by hand,
+// is left alone.
+std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspace_metadata& ks_md,
+        const sstring& dc, const sstring& rack);
+
+// Whether rack `rack` of DC `dc` has a normal token-owning node which is not excluded.
+bool rack_has_token_owner(const topology& topo, const sstring& dc, const sstring& rack);
 
 class migration_plan {
 public:

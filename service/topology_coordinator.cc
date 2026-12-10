@@ -57,6 +57,7 @@
 #include "tombstone_gc.hh"
 #include "tombstone_gc_extension.hh"
 #include "service/qos/service_level_controller.hh"
+#include "service/auto_rf_keyspaces.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/group0_voter_handler.hh"
 #include "service/raft/join_node.hh"
@@ -1992,6 +1993,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         case global_topology_request::prepare_migration:
             co_await handle_prepare_migration(std::move(guard), req_id, req_entry);
             break;
+        case global_topology_request::adjust_rf_post_join:
+            // The tablet scheduler handles the request; it never enters the global request queue.
+            on_internal_error(rtlogger, format("adjust_rf_post_join request {} in the global request queue", req_id));
         case global_topology_request::restore_tablets: {
             rtlogger.info("restore_tablets requested");
 
@@ -2439,6 +2443,40 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         if (rf_change_plan.completion.has_value()) {
             generate_rf_change_completion_update(out, guard, *rf_change_plan.completion);
         }
+        if (rf_change_plan.adjustment_completion) {
+            co_await generate_rf_adjustment_completion_update(out, guard, *rf_change_plan.adjustment_completion);
+        }
+    }
+
+    // Completes an adjust_rf_post_join request and its node's join request.
+    future<> generate_rf_adjustment_completion_update(group0_update_collector& out, const group0_guard& guard,
+            const rf_adjustment_completion_info& completion) {
+        out.add(topology_mutation_builder(guard.write_timestamp())
+                .finish_rf_change_migrations(_topo_sm._topology.ongoing_rf_changes, completion.request_id)
+                .build());
+        out.add(topology_request_tracking_mutation_builder(completion.request_id).done().build());
+        if (completion.join_request_id) {
+            auto join = co_await _sys_ks.get_topology_request_entry_opt(*completion.join_request_id);
+            if (join && !join->done && std::holds_alternative<topology_request>(join->request_type)
+                    && std::get<topology_request>(join->request_type) == topology_request::join) {
+                out.add(topology_request_tracking_mutation_builder(join->id).done().build());
+            }
+        }
+        rtlogger.info("adjust_rf_post_join {} done", completion.request_id);
+    }
+
+    // Whether the join of the node with replica state `rs` waits for an adjust_rf_post_join
+    // request: the node is the first token-owning one of its rack, and some auto-RF keyspace
+    // replicates to its DC but lacks the rack.
+    bool join_needs_rf_adjustment(const replica_state& rs) const {
+        if (!_feature_service.auto_replication_factor || !_feature_service.keyspace_multi_rf_change
+                || !rs.ring || rs.ring->tokens.empty() || rack_has_token_owner(_topo_sm._topology, rs.datacenter, rs.rack)) {
+            return false;
+        }
+        return std::ranges::any_of(auto_rf_keyspaces(), [&] (std::string_view name) {
+            const sstring ks_name(name);
+            return _db.has_keyspace(ks_name) && make_auto_rf_change(*_db.find_keyspace(ks_name).metadata(), rs.datacenter, rs.rack);
+        });
     }
 
     future<> generate_migration_updates(group0_update_collector& out, const group0_guard& guard, const migration_plan& plan) {
@@ -5352,11 +5390,35 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     builder.set_version(_topo_sm._topology.version + 1)
                            .with_node(node.id)
                            .set("node_state", node_state::normal);
+                    // The first token-owning node of a rack adds the rack to the auto-RF keyspaces
+                    // with an adjust_rf_post_join request, which completes the join request once
+                    // it is done.
+                    const auto& rs = *node.rs;
+                    const bool adjust_rf = join_needs_rf_adjustment(rs);
+                    if (adjust_rf) {
+                        const auto adjust_id = node.guard.new_group0_state_id();
+                        // The tablet load balancer carries the request out from ongoing_rf_changes,
+                        // see plan_rf_adjustments().
+                        builder.start_rf_change_migrations(adjust_id);
+                        muts.emplace_back(topology_request_tracking_mutation_builder(adjust_id, _feature_service.topology_requests_type_column)
+                                .set("done", false)
+                                .set("start_time", db_clock::now())
+                                .set("request_type", global_topology_request::adjust_rf_post_join)
+                                .set("target_host", node.id.uuid())
+                                .build());
+                        rtlogger.info("Node {} is the first of rack {} of DC {}: started adjust_rf_post_join {}",
+                                      node.id, rs.rack, rs.datacenter, adjust_id);
+                    }
                     muts.emplace_back(builder.build());
-                    muts.emplace_back(rtbuilder.build());
+                    if (!adjust_rf) {
+                        muts.emplace_back(rtbuilder.build());
+                    }
                     co_await _voter_handler.on_node_added(node.id, _as);
                     co_await mark_view_build_statuses_on_node_join(muts, node.guard, node.id);
                     co_await update_topology_state(take_guard(std::move(node)), std::move(muts), "bootstrap: read fence completed");
+                    if (adjust_rf) {
+                        co_await utils::get_local_injector().inject("adjust_rf_post_join_pause", utils::wait_for_message(std::chrono::minutes(5), &_as));
+                    }
                     trigger_load_stats_refresh();
                     }
                     break;

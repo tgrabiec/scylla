@@ -3452,7 +3452,29 @@ future<> storage_service::abort_rf_change(utils::UUID request_id) {
         auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
 
         utils::chunked_vector<canonical_mutation> updates;
-        if (std::ranges::contains(_topology_state_machine._topology.paused_rf_change_requests, request_id)) {    // keyspace_rf_change_kind::conversion_to_rack_list
+        if (auto entry = co_await _sys_ks.local().get_topology_request_entry_opt(request_id);
+                entry && std::holds_alternative<global_topology_request>(entry->request_type)
+                && std::get<global_topology_request>(entry->request_type) == global_topology_request::adjust_rf_post_join) {
+            if (entry->done) {
+                slogger.warn("adjust_rf_post_join request with id '{}' is already done", request_id);
+                co_return;
+            }
+            // The abort consents to the auto-RF keyspaces missing the node's rack: the request is
+            // done, and so is the node's join request.
+            const auto& topo = _topology_state_machine._topology;
+            updates.push_back(canonical_mutation(topology_mutation_builder(guard.write_timestamp())
+                                .finish_rf_change_migrations(topo.ongoing_rf_changes, request_id).build()));
+            updates.push_back(canonical_mutation(topology_request_tracking_mutation_builder(request_id)
+                                .done("Aborted by user request")
+                                .build()));
+            if (const auto* node = topo.find(raft::server_id(entry->target_host.value_or(utils::UUID{})))) {
+                auto join = co_await _sys_ks.local().get_topology_request_entry_opt(node->second.request_id);
+                if (join && !join->done && std::holds_alternative<topology_request>(join->request_type)
+                        && std::get<topology_request>(join->request_type) == topology_request::join) {
+                    updates.push_back(canonical_mutation(topology_request_tracking_mutation_builder(join->id).done().build()));
+                }
+            }
+        } else if (std::ranges::contains(_topology_state_machine._topology.paused_rf_change_requests, request_id)) {    // keyspace_rf_change_kind::conversion_to_rack_list
             updates.push_back(canonical_mutation(topology_mutation_builder(guard.write_timestamp())
                                 .resume_rf_change_requests(_topology_state_machine._topology.paused_rf_change_requests, {request_id}).build()));
             updates.push_back(canonical_mutation(topology_request_tracking_mutation_builder(request_id)

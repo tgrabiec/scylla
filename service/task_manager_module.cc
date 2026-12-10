@@ -426,7 +426,8 @@ future<std::optional<tasks::virtual_task_hint>> global_topology_request_virtual_
     auto hint = std::make_optional(tasks::virtual_task_hint{});
     auto entry = co_await _ss._sys_ks.local().get_topology_request_entry_opt(task_id.uuid());
     if (entry.has_value() && std::holds_alternative<service::global_topology_request>(entry->request_type) &&
-            std::get<service::global_topology_request>(entry->request_type) == global_topology_request::keyspace_rf_change) {
+            (std::get<service::global_topology_request>(entry->request_type) == global_topology_request::keyspace_rf_change
+             || std::get<service::global_topology_request>(entry->request_type) == global_topology_request::adjust_rf_post_join)) {
         co_return hint;
     }
     co_return std::nullopt;
@@ -497,7 +498,8 @@ future<> global_topology_request_virtual_task::abort(tasks::task_id id, tasks::v
 
 future<std::vector<tasks::task_stats>> global_topology_request_virtual_task::get_stats() {
     db::system_keyspace& sys_ks = _ss._sys_ks.local();
-    co_return std::ranges::to<std::vector<tasks::task_stats>>(co_await sys_ks.get_topology_request_entries({global_topology_request::keyspace_rf_change}, db_clock::now() - get_task_manager().get_user_task_ttl())
+    co_return std::ranges::to<std::vector<tasks::task_stats>>(co_await sys_ks.get_topology_request_entries(
+            {global_topology_request::keyspace_rf_change, global_topology_request::adjust_rf_post_join}, db_clock::now() - get_task_manager().get_user_task_ttl())
             | std::views::transform([] (const auto& e) {
         auto& entry = e.second;
         return get_task_stats(entry);
