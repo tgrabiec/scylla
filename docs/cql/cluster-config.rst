@@ -246,6 +246,15 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``auto_replication_enabled``
+     - boolean
+     - ``CLUSTER``
+     - Whether the first node of a new rack adds the rack to ``audit`` and system keyspaces on
+       tablets, in a datacenter they replicate to, before it completes joining. With
+       ``false``, a joining node adds no rack, a node waiting for one completes joining, and the
+       replication of those keyspaces changes only with ``ALTER KEYSPACE``. Turning it back on
+       does not add racks to nodes which joined meanwhile; add them with ``ALTER KEYSPACE``. See
+       :doc:`Auditing </operating-scylla/security/auditing>`. Default: ``true``.
    * - ``lsa_background_reclaim_goal_in_mb``
      - integer
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``

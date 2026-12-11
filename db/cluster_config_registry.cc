@@ -127,6 +127,12 @@ constexpr std::array registry_options = {
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
     option{
+        .name = option_name::auto_replication_enabled,
+        .description = "Whether the first node of a new rack, in a DC the audit and system_traces keyspaces replicate to, adds the rack to them before it completes its join (auto-RF). When off, nodes add no racks, and a join waiting for one completes",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = true,
+    },
+    option{
         .name = option_name::lsa_background_reclaim_goal_in_mb,
         .description = "Amount of free memory per shard, in MiB, which the background reclaimer tries to maintain. 0 disables background reclaiming",
         .scopes = node_oriented_scopes,
