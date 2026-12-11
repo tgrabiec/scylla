@@ -1115,6 +1115,14 @@ void decommission_operation(scylla_rest_client& client, const bpo::variables_map
     client.post("/storage_service/decommission");
 }
 
+void decommissionrack_operation(scylla_rest_client& client, const bpo::variables_map& vm) {
+    if (!vm.contains("dc") || !vm.contains("rack")) {
+        throw std::invalid_argument("Both the datacenter and the rack are required");
+    }
+    std::unordered_map<sstring, sstring> params{{"dc", vm["dc"].as<sstring>()}, {"rack", vm["rack"].as<sstring>()}};
+    client.post("/storage_service/decommission_rack", std::move(params));
+}
+
 void resetlocalschema_operation(scylla_rest_client& client, const bpo::variables_map&) {
     client.post("/storage_service/relocal_schema");
 }
@@ -4410,6 +4418,28 @@ For more information, see: {}
             },
             {
                 decommission_operation
+            }
+        },
+        {
+            {
+                "decommissionrack",
+                "Remove a rack from the replication of the audit and system_traces keyspaces, before decommissioning the rack",
+fmt::format(R"(
+The audit and system_traces keyspaces replicate to every rack of their datacenters. Run this
+command before decommissioning or removing the last nodes of a rack. It fails while a user
+keyspace still replicates to the rack; remove the rack from those with ALTER KEYSPACE first.
+The rack's nodes are not decommissioned; decommission or remove them afterwards.
+
+For more information, see: {}
+)", doc_link("operating-scylla/nodetool-commands/decommissionrack.html")),
+                { },
+                {
+                    typed_option<sstring>("dc", "The datacenter of the rack", 1),
+                    typed_option<sstring>("rack", "The rack to decommission", 1),
+                },
+            },
+            {
+                decommissionrack_operation
             }
         },
         {

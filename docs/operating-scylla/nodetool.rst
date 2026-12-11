@@ -18,6 +18,7 @@ Nodetool
    nodetool-commands/compactionhistory
    nodetool-commands/compactionstats
    nodetool-commands/decommission
+   nodetool-commands/decommissionrack
    nodetool-commands/describecluster
    nodetool-commands/describering
    nodetool-commands/disableautocompaction
@@ -95,6 +96,7 @@ Operations that are not listed below are currently not available.
 * :doc:`compactionhistory </operating-scylla/nodetool-commands/compactionhistory/>` - Provides the history of compactions.
 * :doc:`compactionstats </operating-scylla/nodetool-commands/compactionstats/>`- Print statistics on compactions.
 * :doc:`decommission </operating-scylla/nodetool-commands/decommission/>` - Decommission the node.
+* :doc:`decommissionrack </operating-scylla/nodetool-commands/decommissionrack/>` - Remove a rack from the replication of audit and system keyspaces, before decommissioning it.
 * :doc:`describecluster </operating-scylla/nodetool-commands/describecluster/>` - Print the name, snitch, partitioner and schema version of a cluster.
 * :doc:`describering </operating-scylla/nodetool-commands/describering/>` - :code:`<keyspace>`- Shows the partition ranges of a given keyspace.
 * :doc:`disableautocompaction </operating-scylla/nodetool-commands/disableautocompaction/>` - Disable automatic compaction of a keyspace or table.

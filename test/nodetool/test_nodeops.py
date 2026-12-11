@@ -13,6 +13,19 @@ def test_decommission(nodetool):
         expected_request("POST", "/storage_service/decommission")])
 
 
+def test_decommissionrack(nodetool):
+    nodetool("decommissionrack", "dc1", "rack3", expected_requests=[
+        expected_request("POST", "/storage_service/decommission_rack", params={"dc": "dc1", "rack": "rack3"})])
+
+
+def test_decommissionrack_without_rack(nodetool):
+    check_nodetool_fails_with(
+            nodetool,
+            ("decommissionrack", "dc1"),
+            {"expected_requests": []},
+            ["error processing arguments: Both the datacenter and the rack are required"])
+
+
 def test_rebuild(nodetool):
     nodetool("rebuild", expected_requests=[
         expected_request("POST", "/storage_service/rebuild")])
