@@ -228,6 +228,15 @@ class ScyllaRESTAPIClient:
                                host = initiator_ip, timeout = timeout)
         logger.debug("exclude_node for %s finished", hosts)
 
+    async def decommission_rack(self, node_ip: IPAddress, dc: str, rack: str, timeout: float = 300) -> None:
+        """Remove rack `rack` of DC `dc` from the auto-RF keyspaces (audit, system_traces), so that
+        the rack's last nodes can be decommissioned or removed."""
+        logger.info("decommission_rack %s/%s on %s", dc, rack, node_ip)
+        await self.client.post("/storage_service/decommission_rack",
+                               params = {"dc": dc, "rack": rack},
+                               host = node_ip, timeout = timeout)
+        logger.debug("decommission_rack %s/%s finished", dc, rack)
+
     async def decommission_node(self, host_ip: str, timeout: float) -> None:
         """Initiate decommission node of host_ip"""
         logger.debug("decommission_node %s", host_ip)
