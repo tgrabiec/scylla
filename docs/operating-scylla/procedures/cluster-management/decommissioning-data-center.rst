@@ -143,8 +143,11 @@ Procedure
 
       The ``ALTER KEYSPACE`` of ``audit`` above applies where it uses vnodes. Clusters created with
       ScyllaDB 2027.1 or later create ``audit`` and system keyspaces on tablets (``DESCRIBE KEYSPACE``
-      shows ``tablets = {'enabled': true}``); for those, see
-      :ref:`Replication of the Audit Table <audit-table-replication>`.
+      shows ``tablets = {'enabled': true}``), which need no ``ALTER KEYSPACE``.
+
+      Then run :doc:`nodetool decommissionrack </operating-scylla/nodetool-commands/decommissionrack>`
+      for every rack of the data center. It removes the rack from ``audit`` and system keyspaces
+      where they use tablets, and changes nothing where they use vnodes.
 
    .. warning::
 

@@ -30,8 +30,11 @@ Before you run ``nodetool decommission``:
   request may fail.
   In such a case, ALTER the keyspace to reduce the RF before running ``nodetool decommission``.
   This applies where ``audit`` uses vnodes. Clusters created with ScyllaDB 2027.1 or later create
-  ``audit`` and system keyspaces on tablets; see
-  :ref:`Replication of the Audit Table <audit-table-replication>`.
+  ``audit`` and system keyspaces on tablets, which need no ``ALTER KEYSPACE``.
+* Before decommissioning a rack or a data center, run
+  :doc:`nodetool decommissionrack </operating-scylla/nodetool-commands/decommissionrack>` for each
+  of its racks. It removes the rack from ``audit`` and system keyspaces where they use tablets, and
+  changes nothing where they use vnodes.
 
 It's allowed to invoke ``nodetool decommission`` on multiple nodes in parallel. This will be faster than doing
 it sequentially if there is significant amount of data in tablet-based keyspaces, because

@@ -403,9 +403,10 @@ additions then end without adding their racks, and their nodes finish joining. T
 does not add the racks of nodes which joined meanwhile; add them with ``ALTER KEYSPACE``.
 
 Data centers are not added automatically: to add one, list its racks with ``ALTER KEYSPACE``, as
-for every other keyspace. The keyspace never shrinks by itself either. To remove a rack or a data
-center, change the replication of ``audit`` with ``ALTER KEYSPACE`` before removing the nodes.
-Manual changes are kept: nothing adds back a rack you removed while it still has nodes. If another
+for every other keyspace. The keyspace never shrinks by itself either. Before decommissioning a
+rack or a data center, run :doc:`nodetool decommissionrack </operating-scylla/nodetool-commands/decommissionrack>`
+for each of its racks, which removes the rack from ``audit`` and the system keyspaces which grow the
+same way. Manual changes are kept: nothing adds back a rack you removed while it still has nodes. If another
 change of the keyspace's replication is in progress when a rack's first node joins, the node waits
 for it to complete, then adds the rack.
 
