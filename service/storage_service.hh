@@ -1096,6 +1096,12 @@ public:
 
     future<> abort_rf_change(utils::UUID request_id);
 
+    // Removes rack `rack` of DC `dc` from the auto-RF keyspaces (see service/auto_rf_keyspaces.hh),
+    // so that the rack's nodes can be decommissioned or removed, and returns once they no longer
+    // list it. Fails if a user keyspace lists the rack. A pending addition of the rack to the
+    // auto-RF keyspaces ends as if aborted.
+    future<> decommission_rack(sstring dc, sstring rack);
+
 private:
     future<utils::chunked_vector<canonical_mutation>> get_system_mutations(schema_ptr schema);
     future<utils::chunked_vector<canonical_mutation>> get_system_mutations(const sstring& ks_name, const sstring& cf_name);

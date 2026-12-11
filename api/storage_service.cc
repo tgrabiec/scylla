@@ -752,6 +752,19 @@ rest_exclude_node(sharded<service::storage_service>& ss, std::unique_ptr<http::r
 
 static
 future<json::json_return_type>
+rest_decommission_rack(sharded<service::storage_service>& ss, std::unique_ptr<http::request> req) {
+    auto dc = req->get_query_param("dc");
+    auto rack = req->get_query_param("rack");
+    if (dc.empty() || rack.empty()) {
+        throw bad_param_exception("Both dc and rack are required");
+    }
+    apilog.info("decommission_rack: dc={} rack={}", dc, rack);
+    co_await ss.local().decommission_rack(std::move(dc), std::move(rack));
+    co_return json_void();
+}
+
+static
+future<json::json_return_type>
 rest_get_removal_status(sharded<service::storage_service>& ss, std::unique_ptr<http::request> req) {
         return ss.local().get_removal_status().then([] (auto status) {
             return make_ready_future<json::json_return_type>(status);
@@ -1460,6 +1473,7 @@ void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_
     ss::move.set(r, gated(ss, rest_bind(rest_move, ss)));
     ss::remove_node.set(r, gated(ss, rest_bind(rest_remove_node, ss)));
     ss::exclude_node.set(r, gated(ss, rest_bind(rest_exclude_node, ss)));
+    ss::decommission_rack.set(r, gated(ss, rest_bind(rest_decommission_rack, ss)));
     ss::get_removal_status.set(r, gated(ss, rest_bind(rest_get_removal_status, ss)));
     ss::force_remove_completion.set(r, gated(ss, rest_bind(rest_force_remove_completion, ss)));
     ss::set_logging_level.set(r, gated(ss, rest_bind(rest_set_logging_level)));
@@ -1534,6 +1548,7 @@ void unset_storage_service(http_context& ctx, routes& r) {
     ss::move.unset(r);
     ss::remove_node.unset(r);
     ss::exclude_node.unset(r);
+    ss::decommission_rack.unset(r);
     ss::get_removal_status.unset(r);
     ss::force_remove_completion.unset(r);
     ss::set_logging_level.unset(r);

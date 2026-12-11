@@ -592,6 +592,25 @@ std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspac
     return make_rack_list_change(ks_md, std::move(new_options));
 }
 
+std::optional<auto_rf_change> make_auto_rf_rack_removal(const data_dictionary::keyspace_metadata& ks_md,
+        const sstring& dc, const sstring& rack) {
+    const auto& options = ks_md.strategy_options();
+    if (!ks_md.uses_tablets() || !locator::uses_rack_list_exclusively(options)) {
+        return std::nullopt;
+    }
+    auto it = options.find(dc);
+    if (it == options.end()) {
+        return std::nullopt;
+    }
+    auto racks = locator::replication_factor_data(it->second).get_rack_list();
+    if (std::erase(racks, rack) == 0) {
+        return std::nullopt;
+    }
+    auto new_options = options;
+    new_options[dc] = std::move(racks);
+    return make_rack_list_change(ks_md, std::move(new_options));
+}
+
 bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features) {
     const auto* option = db::cluster_config_registry::find(db::cluster_config_registry::option_name::auto_replication_enabled);
     if (!option) {

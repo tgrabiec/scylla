@@ -41,6 +41,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "db/consistency_level.hh"
 #include <seastar/core/when_all.hh>
+#include "service/auto_rf_keyspaces.hh"
 #include "service/tablet_allocator.hh"
 #include "locator/types.hh"
 #include "locator/tablets.hh"
@@ -3558,6 +3559,98 @@ future<> storage_service::abort_rf_change(utils::UUID request_id) {
             continue;
         }
         break;
+    }
+}
+
+future<> storage_service::decommission_rack(sstring dc, sstring rack) {
+    auto holder = _async_gate.hold();
+
+    if (this_shard_id() != 0) {
+        // group0 is only set on shard 0.
+        co_return co_await container().invoke_on(0, [&] (auto& ss) {
+            return ss.decommission_rack(dc, rack);
+        });
+    }
+
+    if (!_feature_service.auto_replication_factor || !_feature_service.topology_global_request_queue) {
+        throw std::runtime_error("The cluster does not support decommissioning a rack yet");
+    }
+
+    std::vector<sstring> user_keyspaces;
+    for (const auto& [name, ks] : _db.local().get_keyspaces()) {
+        if (std::ranges::contains(auto_rf_keyspaces(), std::string_view(name))) {
+            continue;
+        }
+        const auto& options = ks->metadata()->strategy_options();
+        if (auto it = options.find(dc); it != options.end()) {
+            const locator::replication_factor_data rf(it->second);
+            if (rf.is_rack_based() && std::ranges::contains(rf.get_rack_list(), rack)) {
+                user_keyspaces.push_back(name);
+            }
+        }
+    }
+    if (!user_keyspaces.empty()) {
+        throw std::runtime_error(fmt::format("Keyspaces {} replicate to rack {} of DC {}; remove the rack from them with ALTER KEYSPACE first",
+                user_keyspaces, rack, dc));
+    }
+
+    // Otherwise the pending addition would add the rack back.
+    for (const auto& id : _topology_state_machine._topology.ongoing_rf_changes | std::ranges::to<std::vector>()) {
+        auto entry = co_await _sys_ks.local().get_topology_request_entry_opt(id);
+        if (!entry || entry->done || !std::holds_alternative<global_topology_request>(entry->request_type)
+                || std::get<global_topology_request>(entry->request_type) != global_topology_request::adjust_rf_post_join) {
+            continue;
+        }
+        const auto* node = _topology_state_machine._topology.find(raft::server_id(entry->target_host.value_or(utils::UUID{})));
+        if (node && node->second.datacenter == dc && node->second.rack == rack) {
+            slogger.info("decommission_rack: aborting adjust_rf_post_join request {}, which adds rack {} of DC {}", id, rack, dc);
+            co_await abort_rf_change(id);
+        }
+    }
+
+    for (const auto& name : auto_rf_keyspaces()) {
+        const sstring ks_name(name);
+        while (true) {
+            auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
+            if (!_db.local().has_keyspace(ks_name)) {
+                break;
+            }
+            const auto change = make_auto_rf_rack_removal(*_db.local().find_keyspace(ks_name).metadata(), dc, rack);
+            if (!change) {
+                break;
+            }
+            if (co_await ongoing_rf_change(guard, ks_name)) {
+                release_guard(std::move(guard));
+                slogger.info("decommission_rack: waiting for an RF change of keyspace {} to complete", ks_name);
+                co_await sleep_abortable(std::chrono::seconds(1), _group0_as);
+                continue;
+            }
+
+            const auto request_id = guard.new_group0_state_id();
+            topology_mutation_builder builder(guard.write_timestamp());
+            builder.queue_global_topology_request_id(request_id);
+            topology_request_tracking_mutation_builder rtbuilder(request_id, _feature_service.topology_requests_type_column);
+            rtbuilder.set("done", false)
+                     .set("start_time", db_clock::now())
+                     .set("request_type", global_topology_request::keyspace_rf_change)
+                     .set_new_keyspace_rf_change_data(ks_name, change->props);
+            topology_change topo_change{{builder.build(), rtbuilder.build()}};
+            group0_command g0_cmd = _group0->client().prepare_command(std::move(topo_change), guard,
+                    ::format("decommission_rack: remove rack {} of DC {} from keyspace {}", rack, dc, ks_name));
+            try {
+                co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
+            } catch (group0_concurrent_modification&) {
+                continue;
+            }
+
+            slogger.info("decommission_rack: removing rack {} of DC {} from keyspace {} (request {})", rack, dc, ks_name, request_id);
+            if (auto error = co_await wait_for_topology_request_completion(request_id); !error.empty()) {
+                throw std::runtime_error(fmt::format("Removing rack {} of DC {} from keyspace {} failed: {}", rack, dc, ks_name, error));
+            }
+            // The request completes once the tablet transitions which remove the replicas are
+            // started; the replicas are gone once they finish.
+            co_await wait_for_topology_not_busy(&_group0_as);
+        }
     }
 }
 

@@ -297,6 +297,11 @@ struct keyspace_rf_change_plan {
 std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspace_metadata& ks_md,
         const sstring& dc, const sstring& rack);
 
+// The change removing rack `rack` of DC `dc` from `ks_md`, unless the keyspace does not list it.
+// A keyspace created on vnodes, or given a numeric RF by hand, is left alone.
+std::optional<auto_rf_change> make_auto_rf_rack_removal(const data_dictionary::keyspace_metadata& ks_md,
+        const sstring& dc, const sstring& rack);
+
 // Whether rack `rack` of DC `dc` has a normal token-owning node which is not excluded.
 bool rack_has_token_owner(const topology& topo, const sstring& dc, const sstring& rack);
 
