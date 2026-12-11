@@ -142,6 +142,9 @@ async def test_concurrent_removenode_two_initiators_one_dead_node(manager: Scyll
     servers = await manager.running_servers()
     assert len(servers) >= 3
 
+    # system_traces lists every rack; servers[2] is the only node of its rack.
+    await manager.api.decommission_rack(servers[0].ip_addr, servers[2].datacenter, servers[2].rack)
+
     await manager.server_stop_gracefully(servers[2].server_id)
 
     try:
@@ -163,6 +166,10 @@ async def test_concurrent_removenode_one_initiator_two_dead_nodes(manager: Scyll
     servers = await manager.running_servers()
     assert len(servers) >= 5
 
+    # system_traces lists every rack; servers[1] and servers[2] are the only nodes of their racks.
+    for s in servers[1:3]:
+        await manager.api.decommission_rack(servers[0].ip_addr, s.datacenter, s.rack)
+
     await asyncio.gather(*[manager.server_stop_gracefully(servers[2].server_id),
             manager.server_stop_gracefully(servers[1].server_id)])
 
@@ -181,6 +188,10 @@ async def test_concurrent_removenode_two_initiators_two_dead_nodes(manager: Scyl
     await manager.servers_add(2, property_file=servers[0].property_file())
     servers = await manager.running_servers()
     assert len(servers) >= 5
+
+    # system_traces lists every rack; servers[1] and servers[2] are the only nodes of their racks.
+    for s in servers[1:3]:
+        await manager.api.decommission_rack(servers[0].ip_addr, s.datacenter, s.rack)
 
     await asyncio.gather(*[manager.server_stop_gracefully(servers[2].server_id),
             manager.server_stop_gracefully(servers[1].server_id)])

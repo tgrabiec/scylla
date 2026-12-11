@@ -30,6 +30,9 @@ async def test_banned_node_notification(manager: ScyllaClusterManager, failure_d
     srvs = await manager.servers_add(3, config=config, auto_rack_dc="dc")
     cql = manager.get_cql()
 
+    # system_traces lists every rack; srvs[2] is the only node of its rack.
+    await manager.api.decommission_rack(srvs[0].ip_addr, srvs[2].datacenter, srvs[2].rack)
+
     # Pause one of the servers so other nodes mark it as dead and we can remove it.
     # We deliberately don't shut it down, but only pause it - we want to test
     # that we solved the harder problem of safely removing nodes which didn't shut down.

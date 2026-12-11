@@ -529,6 +529,10 @@ async def test_node_operation_during_view_building(manager: ManagerClient, opera
     }, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
 
+    if operation in ["remove", "decommission"]:
+        # system_traces lists every rack; servers[-1] is the only node of its rack.
+        await manager.api.decommission_rack(servers[0].ip_addr, servers[-1].datacenter, servers[-1].rack)
+
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} AND tablets = {{'enabled': false}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
 

@@ -1598,6 +1598,9 @@ async def test_decommission_rack_basic(manager: ScyllaClusterManager):
 
         decommision_rack = f"rack{num_racks}"
         logger.debug(f"Decommissioning rack={decommision_rack}")
+        # system_traces lists every rack; the loop below removes all nodes of decommision_rack.
+        live = next(s for s in all_servers.values() if s.rack != decommision_rack)
+        await manager.api.decommission_rack(live.ip_addr, live.datacenter, decommision_rack)
         live_servers: dict[ServerNum, ServerInfo] = dict()
         dead_servers: dict[ServerNum, ServerInfo] = dict()
         for id, s in all_servers.items():
@@ -1652,6 +1655,8 @@ async def test_decommission_rack_after_adding_new_rack(manager: ScyllaClusterMan
         dead_servers: dict[ServerNum, ServerInfo] = dict()
         decommision_rack = f"rack{initial_num_racks}"
         logger.debug(f"Decommissioning rack={decommision_rack}")
+        # system_traces lists every initial rack; the loop below removes all nodes of decommision_rack.
+        await manager.api.decommission_rack(all_servers[0].ip_addr, all_servers[0].datacenter, decommision_rack)
         for s in all_servers:
             if s.rack == decommision_rack:
                 logger.debug(f"Decommissioning server={s}")

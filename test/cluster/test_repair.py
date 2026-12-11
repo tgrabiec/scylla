@@ -824,6 +824,8 @@ async def test_small_table_optimization_for_rbno_auto_detect_by_size(manager, re
         if reason == "rebuild":
             await manager.rebuild_node(coordinator.server_id)
         else:
+            # system_traces lists every rack; remove the coordinator's rack, which it alone forms.
+            await manager.api.decommission_rack(servers[0].ip_addr, coordinator.datacenter, coordinator.rack)
             await manager.decommission_node(coordinator.server_id)
 
     # The empty small table is auto-detected as small (optimized), the populated
@@ -1235,6 +1237,9 @@ async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manag
     cql.execute("CREATE TABLE ks.tbl (pk int PRIMARY KEY)")
     for i in range(100):
         cql.execute(f"INSERT INTO ks.tbl (pk) VALUES ({i})")
+
+    # system_traces lists every rack; remove the rack of servers[2], which it alone forms.
+    await manager.api.decommission_rack(servers[0].ip_addr, servers[2].datacenter, servers[2].rack)
 
     log = await manager.server_open_log(servers[0].server_id)
     mark = await log.mark()

@@ -36,6 +36,8 @@ async def test_no_cleanup_when_unnecessary(manager: ScyllaClusterManager):
 
     servers = await manager.running_servers()
     host_id_2  = await manager.get_host_id(servers[2].server_id)
+    # system_traces lists every rack; each decommission below removes a rack's only node.
+    await manager.api.decommission_rack(servers[0].ip_addr, servers[2].datacenter, servers[2].rack)
     logger.info(f"decommission {servers[2].server_id}")
     logs = [await manager.server_open_log(srv.server_id) for srv in servers]
     marks = [await log.mark() for log in logs]
@@ -49,6 +51,7 @@ async def test_no_cleanup_when_unnecessary(manager: ScyllaClusterManager):
     assert len(coordinator_log_matches) == 1
 
     servers = await manager.running_servers()
+    await manager.api.decommission_rack(servers[0].ip_addr, servers[1].datacenter, servers[1].rack)
     logger.info(f"decommission {servers[1].server_id}")
     logs = [await manager.server_open_log(srv.server_id) for srv in servers]
     marks = [await log.mark() for log in logs]
@@ -65,6 +68,7 @@ async def test_no_cleanup_when_unnecessary(manager: ScyllaClusterManager):
     matches = [await log.grep("raft_topology - start vnodes_cleanup", from_mark=mark) for log, mark in zip(logs, marks)]
     assert sum(len(x) for x in matches) == 1
 
+    await manager.api.decommission_rack(servers[0].ip_addr, servers[1].datacenter, servers[1].rack)
     logger.info(f"decommission {servers[1].server_id}")
     marks = [await log.mark() for log in logs]
     await manager.decommission_node(servers[1].server_id)

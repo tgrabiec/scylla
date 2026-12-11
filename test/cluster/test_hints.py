@@ -782,6 +782,9 @@ async def test_failed_hint_draining_does_not_block_decommission(manager: ScyllaC
     """
     s1, _, _ = await manager.servers_add(3, auto_rack_dc="dc")
 
+    # system_traces lists every rack; s1 is the only node of its rack.
+    await manager.api.decommission_rack(s1.ip_addr, s1.datacenter, s1.rack)
+
     await manager.api.enable_injection(s1.ip_addr, "hinted_handoff_drain_fail", one_shot=False)
 
     s1_log = await manager.server_open_log(s1.server_id)

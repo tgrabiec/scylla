@@ -327,6 +327,8 @@ async def test_remove_node_violating_rf_rack_with_rack_list(manager: ScyllaClust
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r4']} AND tablets = {'enabled': true}")
     await cql.run_async("CREATE TABLE ks.t (p int PRIMARY KEY, v int)")
     await cql.run_async("CREATE MATERIALIZED VIEW ks.mv AS SELECT * FROM ks.t WHERE p IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, p)")
+    # system_traces lists every rack; remove r3, which ks doesn't list, from it.
+    await manager.api.decommission_rack(servers[0].ip_addr, "dc1", "r3")
 
     # Try to remove node from r4 (listed rack) - should be rejected
     # This would eliminate rack r4 from the available racks, violating RF-rack constraints
@@ -399,6 +401,9 @@ async def test_remove_last_node_in_dc_violating_rf_rack(manager: ScyllaClusterMa
 
     # Corrective action: ALTER KEYSPACE to remove the DC/rack from replication
     await cql.run_async(alter_stmt)
+    if scenario == "last_in_rack":
+        # system_traces lists every rack; remove r2 from it too.
+        await manager.api.decommission_rack(servers[0].ip_addr, "dc1", "r2")
 
     # Retry the removal - should now succeed
     if op == "remove":
