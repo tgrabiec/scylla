@@ -49,6 +49,11 @@ Check if the following keyspaces use ``SimpleStrategy``:
      DESCRIBE KEYSPACE system_traces;
      DESCRIBE KEYSPACE system_audit;
 
+  This check applies to keyspaces on vnodes. Clusters created with ScyllaDB 2027.1 or later
+  create ``audit`` and system keyspaces on tablets (``DESCRIBE KEYSPACE`` shows
+  ``tablets = {'enabled': true}``), which support only ``NetworkTopologyStrategy``, so they need
+  no ``ALTER KEYSPACE``.
+
 If any of the above keyspaces uses ``SimpleStrategy``, use the relevant procedure on this page to switch it to ``NetworkTopologyStategy``.
 
 Procedure with no downtime

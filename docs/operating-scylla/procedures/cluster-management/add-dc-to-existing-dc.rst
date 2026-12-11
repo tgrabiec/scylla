@@ -162,6 +162,14 @@ Add New DC
    * System: ``system_distributed``, ``system_traces``, for example, replicate the data to three nodes in the new DC.
    * ``audit`` - if enabled - replicate the data to three nodes in the new DC.
 
+   This applies where these keyspaces use vnodes. Clusters created with ScyllaDB 2027.1 or later
+   create ``audit`` and system keyspaces on tablets (``DESCRIBE KEYSPACE`` shows
+   ``tablets = {'enabled': true}``). For those, list every rack of the new DC, for example
+   ``'<new_dc>' : ['<rack1>', '<rack2>', '<rack3>']``, and keep the racks they list in the other
+   DCs. Racks added to the new DC later need no ``ALTER KEYSPACE``: they are added to those
+   keyspaces automatically.
+   See :ref:`Replication of the Audit Table <audit-table-replication>`.
+
    For example:
 
    Before

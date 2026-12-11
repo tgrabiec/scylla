@@ -16,6 +16,14 @@ Tracing is a ScyllaDB tool meant to help debugging and analyzing internal flows 
 
           Such configuration will speed up reads and writes (if combined with a reasonable consistency level, such as ONE or LOCAL_ONE).
 
+          The advice above applies where ``system_traces`` uses vnodes. Clusters created with ScyllaDB
+          2027.1 or later create ``system_traces`` on tablets (``DESCRIBE KEYSPACE system_traces`` shows
+          ``tablets = {'enabled': true}``), which support only ``NetworkTopologyStrategy``. There,
+          ``system_traces`` replicates to every rack of the data centers it replicates to, and grows as
+          racks are added, like the audit table (see
+          :ref:`Replication of the Audit Table <audit-table-replication>`). It needs no
+          ``ALTER KEYSPACE``, except to add a data center.
+
 User Defined CQL Query Tracing 
 ..............................
 

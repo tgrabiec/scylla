@@ -141,6 +141,11 @@ Procedure
 
       Failure to do so will result in decommission errors such as "zero replica after the removal".
 
+      The ``ALTER KEYSPACE`` of ``audit`` above applies where it uses vnodes. Clusters created with
+      ScyllaDB 2027.1 or later create ``audit`` and system keyspaces on tablets (``DESCRIBE KEYSPACE``
+      shows ``tablets = {'enabled': true}``); for those, see
+      :ref:`Replication of the Audit Table <audit-table-replication>`.
+
    .. warning::
 
          Removal of replicas from a datacenter cannot be aborted. To get back to the previous replication, wait until the ALTER KEYSPACE finishes and then add the replicas back by running another ALTER KEYSPACE statement.

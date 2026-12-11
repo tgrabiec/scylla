@@ -29,6 +29,9 @@ Before you run ``nodetool decommission``:
   adjusting ``audit`` keyspace. If the number of remaining nodes is lower than the RF, the decommission
   request may fail.
   In such a case, ALTER the keyspace to reduce the RF before running ``nodetool decommission``.
+  This applies where ``audit`` uses vnodes. Clusters created with ScyllaDB 2027.1 or later create
+  ``audit`` and system keyspaces on tablets; see
+  :ref:`Replication of the Audit Table <audit-table-replication>`.
 
 It's allowed to invoke ``nodetool decommission`` on multiple nodes in parallel. This will be faster than doing
 it sequentially if there is significant amount of data in tablet-based keyspaces, because

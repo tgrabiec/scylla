@@ -334,6 +334,7 @@ For example:
 .. note:: The schema of ``audit.audit_log`` has been migrated in the 2024.2 version from ``SimpleStrategy RF=1`` to ``NetworkTopologyStrategy RF=3``:
 
    * By default every DC will contain 3 audit replicas. If a new DC is added, in order for it to also contain audit replicas, audit's schema has to be manually altered.
+     Where the ``audit`` keyspace uses tablets, nodes which join add replicas, see :ref:`audit-table-replication`.
    * CL for writes is still equal to ``1``, which implies that reading audit rows with CL=Quorum may fail, which is especially true for clusters with less than 3 nodes.
 
 **Procedure**
@@ -376,6 +377,37 @@ For example:
       -------------------------+--------------+--------------------------------------+----------+-------------+-------+---------------+------------------------------+-----------------+-------------+----------+
       2018-03-18 00:00:00+0000 | 10.143.2.108 | 3429b1a5-2a94-11e8-8f4e-000000000001 |      DDL |         ONE | False |           nba | DROP TABLE nba.team_roster ; | 127.0.0.1       | team_roster | Scylla   | 
       (1 row)
+
+.. _audit-table-replication:
+
+Replication of the Audit Table
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On a cluster where new keyspaces use tablets by default, as in clusters created with ScyllaDB 2027.1
+or later, or where system keyspaces already use tablets with rack lists, the ``audit`` keyspace is
+created on tablets (``DESCRIBE KEYSPACE audit``
+shows ``tablets = {'enabled': true}``), with one replica in every rack of every data center which
+has nodes at that point. Otherwise it is created on vnodes with a replication factor of 3 in every
+data center, and stays there.
+
+On tablets, the keyspace grows with the cluster: the first node of a new rack, in a data center the
+keyspace replicates to, adds the rack to the keyspace. That node finishes joining once the rack
+holds a replica of every audit tablet; other nodes can join meanwhile. While a node of the rack is
+down, adding it waits. The task manager lists the pending addition as an ``adjust_rf_post_join``
+task of the ``global_topology_requests`` module; aborting it leaves the rack out of the keyspace,
+and the node finishes joining. The addition ends without adding the rack when its node leaves
+the cluster, when every node of the rack is excluded, or when tablet balancing is disabled.
+
+To stop adding racks, run ``ALTER CLUSTER WITH auto_replication_enabled = false``. Pending
+additions then end without adding their racks, and their nodes finish joining. Turning it back on
+does not add the racks of nodes which joined meanwhile; add them with ``ALTER KEYSPACE``.
+
+Data centers are not added automatically: to add one, list its racks with ``ALTER KEYSPACE``, as
+for every other keyspace. The keyspace never shrinks by itself either. To remove a rack or a data
+center, change the replication of ``audit`` with ``ALTER KEYSPACE`` before removing the nodes.
+Manual changes are kept: nothing adds back a rack you removed while it still has nodes. If another
+change of the keyspace's replication is in progress when a rack's first node joins, the node waits
+for it to complete, then adds the rack.
 
 .. _auditing-table-and-syslog-storage:
 
