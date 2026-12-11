@@ -549,3 +549,28 @@ async def test_auto_rf_decommission_rack_ends_a_pending_addition(manager: Scylla
     for name in (AUDIT_KS, SYSTEM_TRACES_KS):
         await check_auto_rf(manager, [n1], name, {"dc1": ["r1"]})
     await manager.decommission_node(n2.server_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_auto_rf_disabling_tablet_balancing_ends_rack_additions(manager: ScyllaClusterManager):
+    """
+    Disabling tablet balancing completes a waiting adjust_rf_post_join request with an error and
+    the node's join request without one. A node which joins a new rack while balancing is disabled
+    completes its join and adds the rack to no keyspace, and quiesce_topology does not wait for it.
+    """
+    n1 = await manager.server_add(config=AUDIT_CFG, property_file={"dc": "dc1", "rack": "r1"})
+    cql = manager.get_cql()
+    n2, adjustment = await start_rack_with_down_node(manager, n1, "r2")
+    join = await join_request_of(manager, n2)
+
+    await manager.api.disable_tablet_balancing(n1.ip_addr)
+    error = await wait_for_request_done(cql, adjustment)
+    assert "tablet balancing is disabled" in error, error
+    assert await wait_for_request_done(cql, join) == ""
+
+    await manager.remove_node(n1.server_id, n2.server_id)
+    n3 = await manager.server_add(config=AUDIT_CFG, property_file={"dc": "dc1", "rack": "r3"})
+    await manager.api.quiesce_topology(n1.ip_addr)
+    for name in (AUDIT_KS, SYSTEM_TRACES_KS):
+        await check_auto_rf(manager, [n1, n3], name, {"dc1": ["r1"]})
