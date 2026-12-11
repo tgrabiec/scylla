@@ -960,6 +960,9 @@ async def stop_during_held_paxos_write(manager: ScyllaClusterManager, storage_co
         {'dc': 'my_dc', 'rack': 'r2'}
     ])
     s0 = servers[0]
+    # A balancer barrier would wait for the paused paxos write, which the test releases only
+    # after the drain passes the user table flush, so stop the balancing of system_traces.
+    await manager.disable_tablet_balancing()
     (cql, hosts) = await manager.get_ready_cql(servers)
     keyspace_opts = storage_config.get_keyspace_opts(
         "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}")
