@@ -502,3 +502,50 @@ async def test_auto_rf_numeric_alter_before_a_rack_is_added(manager: ScyllaClust
     servers.append(await manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r3"}))
     await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
     await check_auto_rf(manager, servers, SYSTEM_TRACES_KS, {"dc1": ["r1", "r2", "r3"]})
+
+
+@pytest.mark.asyncio
+async def test_auto_rf_decommission_rack(manager: ScyllaClusterManager):
+    """
+    decommission_rack refuses while a user keyspace lists the rack. Once the user keyspace no
+    longer does, it removes the rack from audit and system_traces, and the rack's node can be
+    decommissioned.
+    """
+    servers = [await manager.server_add(config=AUDIT_CFG, property_file={"dc": "dc1", "rack": rack}) for rack in ("r1", "r2", "r3")]
+    cql = manager.get_cql()
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r3']}")
+    for name in (AUDIT_KS, SYSTEM_TRACES_KS):
+        await check_auto_rf(manager, servers, name, {"dc1": ["r1", "r2", "r3"]})
+
+    with pytest.raises(Exception, match=f"{ks}.*replicate to rack r3"):
+        await manager.api.decommission_rack(servers[0].ip_addr, "dc1", "r3")
+    await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}")
+
+    await manager.api.decommission_rack(servers[0].ip_addr, "dc1", "r3")
+    r3 = next(s for s in servers if s.rack == "r3")
+    servers.remove(r3)
+    for name in (AUDIT_KS, SYSTEM_TRACES_KS):
+        await check_auto_rf(manager, servers, name, {"dc1": ["r1", "r2"]})
+    await manager.decommission_node(r3.server_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_auto_rf_decommission_rack_ends_a_pending_addition(manager: ScyllaClusterManager):
+    """
+    decommission_rack of a rack whose first node's adjust_rf_post_join request has not added it
+    yet ends the request as if aborted: the node's join request completes, and the rack is not
+    added to audit and system_traces.
+    """
+    n1 = await manager.server_add(config=AUDIT_CFG, property_file={"dc": "dc1", "rack": "r1"})
+    cql = manager.get_cql()
+    await manager.api.enable_injection(n1.ip_addr, "adjust_rf_post_join_pause", one_shot=True)
+    join_r2 = asyncio.create_task(manager.server_add(config=AUDIT_CFG, property_file={"dc": "dc1", "rack": "r2"}))
+    await manager.api.wait_for_injection_enter(n1.ip_addr, "adjust_rf_post_join_pause", deadline=time.time() + 120)
+
+    await manager.api.decommission_rack(n1.ip_addr, "dc1", "r2")
+    await manager.api.message_injection(n1.ip_addr, "adjust_rf_post_join_pause")
+    n2 = await join_r2
+    for name in (AUDIT_KS, SYSTEM_TRACES_KS):
+        await check_auto_rf(manager, [n1], name, {"dc1": ["r1"]})
+    await manager.decommission_node(n2.server_id)
