@@ -2443,9 +2443,36 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         if (rf_change_plan.completion.has_value()) {
             generate_rf_change_completion_update(out, guard, *rf_change_plan.completion);
         }
+        for (const auto& start : rf_change_plan.adjustment_starts) {
+            co_await coroutine::maybe_yield();
+            generate_rf_adjustment_start_update(out, guard, start);
+        }
         if (rf_change_plan.adjustment_completion) {
             co_await generate_rf_adjustment_completion_update(out, guard, *rf_change_plan.adjustment_completion);
         }
+    }
+
+    // Starts a keyspace_rf_change on behalf of an adjust_rf_post_join request.
+    void generate_rf_adjustment_start_update(group0_update_collector& out, const group0_guard& guard, const rf_adjustment_start_info& start) {
+        if (!_db.has_keyspace(start.ks_name)) {
+            return;
+        }
+        auto new_md = make_lw_shared<data_dictionary::keyspace_metadata>(*_db.find_keyspace(start.ks_name).metadata());
+        new_md->set_next_strategy_options(start.change.new_options);
+        for (auto& m : prepare_keyspace_update_announcement(_db, new_md, guard.write_timestamp())) {
+            out.add_large(std::move(m));
+        }
+        const auto change_id = utils::UUID_gen::get_time_UUID();
+        out.add(topology_mutation_builder(guard.write_timestamp())
+                .start_rf_change_migrations(change_id)
+                .build());
+        out.add(topology_request_tracking_mutation_builder(change_id, _feature_service.topology_requests_type_column)
+                .set("done", false)
+                .set("start_time", db_clock::now())
+                .set("request_type", global_topology_request::keyspace_rf_change)
+                .set_new_keyspace_rf_change_data(start.ks_name, start.change.props)
+                .build());
+        rtlogger.info("adjust_rf_post_join {}: started RF change {} of keyspace {}", start.adjustment_id, change_id, start.ks_name);
     }
 
     // Completes an adjust_rf_post_join request and its node's join request.
@@ -2454,15 +2481,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         out.add(topology_mutation_builder(guard.write_timestamp())
                 .finish_rf_change_migrations(_topo_sm._topology.ongoing_rf_changes, completion.request_id)
                 .build());
-        out.add(topology_request_tracking_mutation_builder(completion.request_id).done().build());
+        out.add(topology_request_tracking_mutation_builder(completion.request_id).done(completion.error).build());
         if (completion.join_request_id) {
             auto join = co_await _sys_ks.get_topology_request_entry_opt(*completion.join_request_id);
             if (join && !join->done && std::holds_alternative<topology_request>(join->request_type)
                     && std::get<topology_request>(join->request_type) == topology_request::join) {
-                out.add(topology_request_tracking_mutation_builder(join->id).done().build());
+                out.add(topology_request_tracking_mutation_builder(join->id).done(completion.join_error).build());
             }
         }
-        rtlogger.info("adjust_rf_post_join {} done", completion.request_id);
+        if (completion.error) {
+            rtlogger.warn("adjust_rf_post_join {} failed: {}", completion.request_id, *completion.error);
+        } else {
+            rtlogger.info("adjust_rf_post_join {} done", completion.request_id);
+        }
     }
 
     // Whether the join of the node with replica state `rs` waits for an adjust_rf_post_join

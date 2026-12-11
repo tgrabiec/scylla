@@ -247,26 +247,40 @@ struct auto_rf_change {
     std::map<sstring, sstring> props;
 };
 
+// A keyspace_rf_change an adjust_rf_post_join request starts, adding its rack to an auto-RF keyspace.
+struct rf_adjustment_start_info {
+    utils::UUID adjustment_id;
+    sstring ks_name;
+    auto_rf_change change;
+};
+
 // Completion of an adjust_rf_post_join request and of its node's join request.
 struct rf_adjustment_completion_info {
     utils::UUID request_id;
     std::optional<utils::UUID> join_request_id;
+    // Why the request failed; none when it succeeded.
+    std::optional<sstring> error;
+    // Why the join request failed; none when the request succeeded, or failed with the admin's
+    // consent to the keyspaces missing the rack.
+    std::optional<sstring> join_error;
 };
 
 struct keyspace_rf_change_plan {
     std::optional<rf_change_completion_info> completion;
     std::vector<rf_change_abort_info> aborts;
+    std::vector<rf_adjustment_start_info> adjustment_starts;
     // Set only without `completion`: each removes its request from ongoing_rf_changes, which
     // overwrites the set, and two overwrites in one command would merge into their union.
     std::optional<rf_adjustment_completion_info> adjustment_completion;
 
-    size_t size() const { return (completion ? 1 : 0) + aborts.size() + (adjustment_completion ? 1 : 0); };
+    size_t size() const { return (completion ? 1 : 0) + aborts.size() + adjustment_starts.size() + (adjustment_completion ? 1 : 0); };
 
     void merge(keyspace_rf_change_plan&& other) {
         if (!completion) {
             completion = std::move(other.completion);
         }
         std::move(other.aborts.begin(), other.aborts.end(), std::back_inserter(aborts));
+        std::move(other.adjustment_starts.begin(), other.adjustment_starts.end(), std::back_inserter(adjustment_starts));
         if (!adjustment_completion) {
             adjustment_completion = std::move(other.adjustment_completion);
         }

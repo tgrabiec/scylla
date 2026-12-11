@@ -51,9 +51,10 @@ enum class global_topology_request: uint16_t {
     // vnodes-to-tablets migration. Gated by the
     // PREPARE_MIGRATION_AS_TOPOLOGY_OPERATION cluster feature.
     prepare_migration,
-    // Queued when the first token-owning node of a rack which the auto-RF keyspaces (see
-    // service/auto_rf_keyspaces.hh) lack joins; the node's join request completes when it
-    // is done. Gated by the AUTO_REPLICATION_FACTOR cluster feature.
+    // Adds the rack of a node which joined to the auto-RF keyspaces (see
+    // service/auto_rf_keyspaces.hh). Queued when the first token-owning node of a rack
+    // joins; the node's join request completes when it is done. Gated by the
+    // AUTO_REPLICATION_FACTOR cluster feature.
     adjust_rf_post_join,
 };
 

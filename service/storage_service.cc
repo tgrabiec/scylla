@@ -3460,7 +3460,7 @@ future<> storage_service::abort_rf_change(utils::UUID request_id) {
                 co_return;
             }
             // The abort consents to the auto-RF keyspaces missing the node's rack: the request is
-            // done, and so is the node's join request.
+            // done, and so is the node's join request. RF changes the request started go on.
             const auto& topo = _topology_state_machine._topology;
             updates.push_back(canonical_mutation(topology_mutation_builder(guard.write_timestamp())
                                 .finish_rf_change_migrations(topo.ongoing_rf_changes, request_id).build()));

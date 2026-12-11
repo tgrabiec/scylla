@@ -19,6 +19,7 @@
 #include "locator/tablet_replication_strategy.hh"
 #include "replica/database.hh"
 #include "service/migration_listener.hh"
+#include "service/auto_rf_keyspaces.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
 #include "utils/UUID.hh"
@@ -1905,23 +1906,130 @@ public:
         co_return res;
     }
 
+    // Whether a node of rack `rack` of DC `dc` is down. prepare_per_rack_rf_change_plan() aborts
+    // an RF change which extends a keyspace to such a rack.
+    bool rack_has_down_node(const sstring& dc, const sstring& rack) const {
+        const auto& dc_rack_nodes = _tm->get_topology().get_datacenter_rack_nodes();
+        auto dc_it = dc_rack_nodes.find(dc);
+        if (dc_it == dc_rack_nodes.end()) {
+            return false;
+        }
+        auto rack_it = dc_it->second.find(rack);
+        if (rack_it == dc_it->second.end()) {
+            return false;
+        }
+        return std::ranges::any_of(rack_it->second, [&] (const auto& node_ref) {
+            return _skiplist.contains(node_ref.get().host_id());
+        });
+    }
+
+    // The keyspaces with a keyspace_rf_change request queued, paused or running.
+    future<std::unordered_set<sstring>> keyspaces_with_rf_change() const {
+        std::vector<utils::UUID> ids;
+        if (_topology->global_request_id) {
+            ids.push_back(*_topology->global_request_id);
+        }
+        ids.insert(ids.end(), _topology->paused_rf_change_requests.begin(), _topology->paused_rf_change_requests.end());
+        ids.insert(ids.end(), _topology->global_requests_queue.begin(), _topology->global_requests_queue.end());
+        ids.insert(ids.end(), _topology->ongoing_rf_changes.begin(), _topology->ongoing_rf_changes.end());
+        std::unordered_set<sstring> res;
+        for (const auto& id : ids) {
+            auto entry = co_await _sys_ks->get_topology_request_entry_opt(id);
+            if (entry && std::holds_alternative<service::global_topology_request>(entry->request_type)
+                    && std::get<service::global_topology_request>(entry->request_type) == service::global_topology_request::keyspace_rf_change
+                    && entry->new_keyspace_rf_change_ks_name) {
+                res.insert(*entry->new_keyspace_rf_change_ks_name);
+            }
+        }
+        co_return res;
+    }
+
     // The node of adjust_rf_post_join request `entry`, unless it is no longer a member.
     const replica_state* adjustment_node(const db::system_keyspace::topology_requests_entry& entry) const {
         const auto* node = _topology->find(raft::server_id(entry.target_host.value_or(utils::UUID{})));
         return node ? &node->second : nullptr;
     }
 
-    // Completes the adjust_rf_post_join requests `adjustments`, one per round, and the join
-    // requests of their nodes.
-    future<> plan_rf_adjustments(keyspace_rf_change_plan& plan, const std::vector<db::system_keyspace::topology_requests_entry>& adjustments) {
-        if (!adjustments.empty() && !plan.completion) {
-            const auto* node = adjustment_node(adjustments.front());
-            plan.adjustment_completion = rf_adjustment_completion_info{
-                .request_id = adjustments.front().id,
+    // Advances adjust_rf_post_join request `entry` by one planning round. Every auto-RF keyspace
+    // which replicates to the DC of the request's node but lacks its rack gets a keyspace_rf_change
+    // adding the rack, computed from the keyspace's replication as it is now, unless the keyspace
+    // is in `busy` (an RF change of it is queued, paused, running or started by this round), or a
+    // node of the rack is down. Returns the completion of the request once no keyspace lacks the
+    // rack, which completes its node's join request too, or once the request cannot go on: the
+    // rack has no token-owning node which is not excluded (the join request fails as well), or
+    // the node is no longer a member.
+    // With tablet balancing disabled while a keyspace lacks the rack, the request fails and the
+    // join request is done.
+    std::optional<rf_adjustment_completion_info> advance_rf_adjustment(keyspace_rf_change_plan& plan, std::unordered_set<sstring>& busy,
+            const db::system_keyspace::topology_requests_entry& entry) const {
+        const auto* node = adjustment_node(entry);
+        auto complete = [&] (std::optional<sstring> error, std::optional<sstring> join_error) {
+            return rf_adjustment_completion_info{
+                .request_id = entry.id,
                 .join_request_id = node ? std::optional(node->request_id) : std::nullopt,
+                .error = std::move(error),
+                .join_error = std::move(join_error),
             };
+        };
+        if (!node) {
+            return complete(format("node {} is no longer a member of the cluster", entry.target_host.value_or(utils::UUID{})), std::nullopt);
         }
-        co_return;
+        const auto& dc = node->datacenter;
+        const auto& rack = node->rack;
+        if (!rack_has_token_owner(*_topology, dc, rack)) {
+            auto error = format("every token-owning node of rack {} of DC {} is excluded or gone", rack, dc);
+            return complete(error, error);
+        }
+        // Disabling tablet balancing ends the request as an abort does: the join completes
+        // without the rack, so no rack addition stays pending for quiesce_topology to
+        // wait on. Adding the rack waits while a node of the rack is down, since the balancer
+        // would abort the change.
+        const bool balancing_enabled = _tm->tablets().balancing_enabled();
+        const bool node_down = rack_has_down_node(dc, rack);
+        bool satisfied = true;
+        for (const auto& name : auto_rf_keyspaces()) {
+            const sstring ks_name(name);
+            if (!_db.has_keyspace(ks_name)) {
+                continue;
+            }
+            auto change = make_auto_rf_change(*_db.find_keyspace(ks_name).metadata(), dc, rack);
+            if (!change) {
+                continue;
+            }
+            satisfied = false;
+            if (!balancing_enabled) {
+                return complete("tablet balancing is disabled", std::nullopt);
+            }
+            if (node_down || busy.contains(ks_name)) {
+                lblogger.debug("adjust_rf_post_join {}: keyspace {} waits for rack {} of DC {} ({})",
+                        entry.id, ks_name, rack, dc, node_down ? "a node is down" : "RF change in progress");
+                continue;
+            }
+            lblogger.info("adjust_rf_post_join {}: adding rack {} of DC {} to keyspace {}", entry.id, rack, dc, ks_name);
+            plan.adjustment_starts.push_back(rf_adjustment_start_info{
+                .adjustment_id = entry.id,
+                .ks_name = ks_name,
+                .change = std::move(*change),
+            });
+            busy.insert(ks_name);
+        }
+        return satisfied ? std::optional(complete(std::nullopt, std::nullopt)) : std::nullopt;
+    }
+
+    // Carries the adjust_rf_post_join requests `adjustments` forward, see advance_rf_adjustment().
+    // At most one completes per round, and none in a round which completes a keyspace_rf_change:
+    // each completion removes its request from ongoing_rf_changes.
+    future<> plan_rf_adjustments(keyspace_rf_change_plan& plan, const std::vector<db::system_keyspace::topology_requests_entry>& adjustments) {
+        if (adjustments.empty()) {
+            co_return;
+        }
+        auto busy = co_await keyspaces_with_rf_change();
+        for (const auto& entry : adjustments) {
+            auto completion = advance_rf_adjustment(plan, busy, entry);
+            if (completion && !plan.completion && !plan.adjustment_completion) {
+                plan.adjustment_completion = std::move(*completion);
+            }
+        }
     }
 
     plan_generator make_rf_change_plan(dc_rack_plan_state& state, migration_plan& plan, node_load_map& nodes, std::vector<rf_change_action> actions) {
