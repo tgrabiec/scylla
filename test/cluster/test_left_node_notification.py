@@ -35,10 +35,13 @@ async def test_left_node_notification(manager: ScyllaClusterManager) -> None:
     # "zero replica after the removal" or "can not find new node in local dc" errors when
     # removing dc1 nodes, we alter the audit keyspace to have replicas only in dc2.
     # Only alter if the audit keyspace exists (it might not exist if audit is disabled).
+    # audit and system_traces use tablets and list both dc1 racks, so the ALTER names dc1
+    # explicitly, and system_traces moves to dc2 too.
     cql = manager.get_cql()
     result = await cql.run_async("SELECT * FROM system_schema.keyspaces WHERE keyspace_name = 'audit'")
     if result:
-        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc2': 1}")
+        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 0, 'dc2': 1}")
+    await cql.run_async("ALTER KEYSPACE system_traces WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 0, 'dc2': 1}")
 
     # Ensure ring and group0 are consistent before operations
     await check_token_ring_and_group0_consistency(manager)

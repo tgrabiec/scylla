@@ -63,9 +63,12 @@ async def test_raft_recovery_user_data(manager: ScyllaClusterManager, remove_dea
     # with "zero replica after the removal" when all nodes from dc2 are removed.
     # By setting RF=3 only in dc1, we ensure the audit data stays on the surviving nodes.
     # Only alter if the audit keyspace exists (it might not exist if audit is disabled).
+    # audit and system_traces use tablets and replicate to dc2 only (dc2 joined first), so
+    # the ALTER names dc2 explicitly, and system_traces gets the same treatment.
     result = await cql.run_async("SELECT * FROM system_schema.keyspaces WHERE keyspace_name = 'audit'")
     if result:
-        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3}")
+        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3, 'dc2': 0}")
+    await cql.run_async("ALTER KEYSPACE system_traces WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3, 'dc2': 0}")
 
     first_group0_id = (await cql.run_async(
             "SELECT value FROM system.scylla_local WHERE key = 'raft_group0_id'"))[0].value
@@ -242,7 +245,8 @@ async def test_raft_recovery_user_data_sc(manager: ScyllaClusterManager):
     # See test_raft_recovery_user_data for the explanation on why this is needed.
     result = await cql.run_async("SELECT * FROM system_schema.keyspaces WHERE keyspace_name = 'audit'")
     if result:
-        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3}")
+        await cql.run_async("ALTER KEYSPACE audit WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3, 'dc2': 0}")
+    await cql.run_async("ALTER KEYSPACE system_traces WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': 3, 'dc2': 0}")
 
     first_group0_id = (await cql.run_async(
             "SELECT value FROM system.scylla_local WHERE key = 'raft_group0_id'"))[0].value
