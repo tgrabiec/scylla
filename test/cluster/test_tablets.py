@@ -616,8 +616,10 @@ async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest
     injection = "create_with_numeric"
     config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [injection]}
 
-    servers = [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
-                await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
+    servers = [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # The injection keeps auto-RF from adding rack1b to system_traces, which would hold rack1b's join.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
                 await manager.server_add(config=config, property_file={'dc': 'dc2', 'rack': 'rack2a'}),
                 await manager.server_add(config=config, property_file={'dc': 'dc2', 'rack': 'rack2b'})]
 
@@ -724,8 +726,10 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
         "tablet_load_stats_refresh_interval_in_seconds": 1,
     }
 
-    servers = await manager.servers_add(4, config=config, cmdline=['--smp=2'], property_file=[
-        {'dc': 'dc1', 'rack': 'rack1a'},
+    servers = [await manager.server_add(config=config, cmdline=['--smp=2'], property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # The injection keeps auto-RF from adding new racks to system_traces, which would hold their joins.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += await manager.servers_add(3, config=config, cmdline=['--smp=2'], property_file=[
         {'dc': 'dc1', 'rack': 'rack1b'},
         {'dc': 'dc2', 'rack': 'rack2a'},
         {'dc': 'dc2', 'rack': 'rack2b'},
@@ -1277,8 +1281,10 @@ async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureR
         '--smp=2',
     ]
 
-    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
-                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'})]
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # The injection keeps auto-RF from adding rack1b to system_traces, which would hold rack1b's join.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'})]
 
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
 
@@ -1336,8 +1342,10 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
         '--smp=2',
     ]
 
-    servers = await manager.servers_add(3, config=config, cmdline=cmdline, property_file=[
-        {'dc': 'dc1', 'rack': 'rack1a'},
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # Every rebuild fails, so auto-RF would hold the joins of new racks forever adding them to system_traces.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += await manager.servers_add(2, config=config, cmdline=cmdline, property_file=[
         {'dc': 'dc1', 'rack': 'rack1b'},
         {'dc': 'dc1', 'rack': 'rack1c'},
     ])
@@ -1391,9 +1399,11 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
         '--smp=2',
     ]
 
-    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
-               await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
-               await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1c'})]
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # Every rebuild fails, so auto-RF would hold the joins of new racks forever adding them to system_traces.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1c'})]
 
     cql = manager.get_cql()
 
@@ -1439,8 +1449,10 @@ async def test_rack_list_colocation_livelock_no_target_nodes(request: pytest.Fix
     }
     cmdline = ['--logger-log-level', 'load_balancer=debug', '--smp=2']
 
-    servers = [
-        await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'})]
+    # The injections keep auto-RF from adding rack1b to system_traces, which would hold rack1b's join.
+    await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
+    servers += [
         await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
         await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
     ]
@@ -2568,6 +2580,9 @@ async def check_tablet_rebuild_with_repair(manager: ScyllaClusterManager, fail: 
         host_ids.append(await manager.get_host_id(s.server_id))
 
     await make_server("r1")
+    if fail:
+        # Every rebuild fails, so auto-RF would hold r2's join forever adding r2 to system_traces.
+        await manager.get_cql().run_async("ALTER CLUSTER WITH auto_replication_enabled = false")
     await make_server("r1")
     await make_server("r2")
 
