@@ -32,6 +32,10 @@ namespace data_dictionary {
 class keyspace_metadata;
 }
 
+namespace gms {
+class feature_service;
+}
+
 namespace service {
 
 class topology;
@@ -295,6 +299,10 @@ std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspac
 
 // Whether rack `rack` of DC `dc` has a normal token-owning node which is not excluded.
 bool rack_has_token_owner(const topology& topo, const sstring& dc, const sstring& rack);
+
+// The value of the auto_replication_enabled cluster config option, or its default, on, until
+// the cluster config is ready and every node knows the option.
+bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features);
 
 class migration_plan {
 public:

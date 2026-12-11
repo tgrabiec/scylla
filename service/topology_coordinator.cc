@@ -31,6 +31,8 @@
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/system_keyspace.hh"
 #include "dht/boot_strapper.hh"
@@ -205,6 +207,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     topology_coordinator_cmd_rpc_tracker& _topology_cmd_rpc_tracker;
 
     hints_batchlog_flusher _hints_batchlog_flusher;
+
+    db::cluster_config_manager& _cluster_config;
+    db::cluster_config_manager::config_callback_registration _auto_rf_switch_callback;
 
     const locator::token_metadata& get_token_metadata() const noexcept {
         return *_shared_tm.get();
@@ -2501,6 +2506,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // replicates to its DC but lacks the rack.
     bool join_needs_rf_adjustment(const replica_state& rs) const {
         if (!_feature_service.auto_replication_factor || !_feature_service.keyspace_multi_rf_change
+                || !auto_rf_switch_on(_cluster_config, _feature_service)
                 || !rs.ring || rs.ring->tokens.empty() || rack_has_token_owner(_topo_sm._topology, rs.datacenter, rs.rack)) {
             return false;
         }
@@ -6327,7 +6333,7 @@ public:
             endpoint_lifecycle_notifier& lifecycle_notifier,
             qos::service_level_controller& sl_controller,
             topology_coordinator_cmd_rpc_tracker& topology_cmd_rpc_tracker,
-            const db::cluster_config_manager& cluster_config)
+            db::cluster_config_manager& cluster_config)
         : _sys_dist_ks(sys_dist_ks), _gossiper(gossiper), _messaging(messaging)
         , _shared_tm(shared_tm), _sys_ks(sys_ks), _db(db)
         , _tablet_load_stats_refresh_interval_in_seconds(db.get_config().tablet_load_stats_refresh_interval_in_seconds)
@@ -6349,8 +6355,17 @@ public:
         , _voter_handler(group0, topo_sm._topology, gossiper, feature_service)
         , _topology_cmd_rpc_tracker(topology_cmd_rpc_tracker)
         , _hints_batchlog_flusher(_gossiper, _messaging, _shared_tm, db.get_config().repair_hints_batchlog_flush_cache_time_in_ms, cluster_config, _as)
+        , _cluster_config(cluster_config)
         , _async_gate("topology_coordinator")
     {
+        // ALTER CLUSTER does not wake the coordinator up. The callback does, so that turning
+        // auto_replication_enabled off completes the joins waiting for auto-RF while it is idle.
+        _auto_rf_switch_callback = cluster_config.register_config_callback(
+                sstring(db::cluster_config_registry::option_name::auto_replication_enabled),
+                [this] (const db::cluster_config_registry::option&, const db::cluster_config_manager::lookup_context&, std::optional<sstring>) {
+            _topo_sm.event.broadcast();
+            return make_ready_future<>();
+        });
         _lifecycle_notifier.register_subscriber(this);
         _db.get_notifier().register_listener(this);
         // When the delay_cdc_stream_finalization error injection is disabled
@@ -6900,6 +6915,7 @@ future<> topology_coordinator::run() {
 }
 
 future<> topology_coordinator::stop() {
+    co_await _auto_rf_switch_callback.stop();
     co_await _db.get_notifier().unregister_listener(this);
     utils::get_local_injector().unregister_on_disable("delay_cdc_stream_finalization");
     utils::get_local_injector().unregister_on_disable("trigger_tablet_load_stats_refresh");
@@ -6961,7 +6977,7 @@ future<> run_topology_coordinator(
         gms::feature_service& feature_service,
         qos::service_level_controller& sl_controller,
         topology_coordinator_cmd_rpc_tracker& topology_cmd_rpc_tracker,
-        const db::cluster_config_manager& cluster_config) {
+        db::cluster_config_manager& cluster_config) {
 
     topology_coordinator coordinator{
             sys_dist_ks, gossiper, messaging, shared_tm,

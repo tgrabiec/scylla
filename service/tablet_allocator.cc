@@ -592,6 +592,17 @@ std::optional<auto_rf_change> make_auto_rf_change(const data_dictionary::keyspac
     return make_rack_list_change(ks_md, std::move(new_options));
 }
 
+bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features) {
+    const auto* option = db::cluster_config_registry::find(db::cluster_config_registry::option_name::auto_replication_enabled);
+    if (!option) {
+        on_internal_error(lblogger, "auto_replication_enabled is not a registered cluster config option");
+    }
+    if (!db::cluster_config_registry::is_supported(*option, features) || !ccm.is_ready()) {
+        return true;
+    }
+    return ccm.resolve_boolean_config(*option, {});
+}
+
 bool rack_has_token_owner(const topology& topo, const sstring& dc, const sstring& rack) {
     return std::ranges::any_of(topo.normal_nodes, [&] (const auto& e) {
         const auto& [id, rs] = e;
@@ -1958,10 +1969,10 @@ public:
     // rack, which completes its node's join request too, or once the request cannot go on: the
     // rack has no token-owning node which is not excluded (the join request fails as well), or
     // the node is no longer a member.
-    // With tablet balancing disabled while a keyspace lacks the rack, the request fails and the
-    // join request is done.
+    // With auto_replication_enabled off, or with tablet balancing disabled while a keyspace lacks
+    // the rack, the request fails and the join request is done.
     std::optional<rf_adjustment_completion_info> advance_rf_adjustment(keyspace_rf_change_plan& plan, std::unordered_set<sstring>& busy,
-            const db::system_keyspace::topology_requests_entry& entry) const {
+            bool switch_on, const db::system_keyspace::topology_requests_entry& entry) const {
         const auto* node = adjustment_node(entry);
         auto complete = [&] (std::optional<sstring> error, std::optional<sstring> join_error) {
             return rf_adjustment_completion_info{
@@ -1971,6 +1982,11 @@ public:
                 .join_error = std::move(join_error),
             };
         };
+        // Turning auto-RF off is the admin's consent to the keyspaces missing the rack, as an
+        // abort of the request is: the join completes.
+        if (!switch_on) {
+            return complete("auto_replication_enabled is off", std::nullopt);
+        }
         if (!node) {
             return complete(format("node {} is no longer a member of the cluster", entry.target_host.value_or(utils::UUID{})), std::nullopt);
         }
@@ -2024,8 +2040,9 @@ public:
             co_return;
         }
         auto busy = co_await keyspaces_with_rf_change();
+        const bool switch_on = auto_rf_switch_on(_cluster_config_manager, _db.features());
         for (const auto& entry : adjustments) {
-            auto completion = advance_rf_adjustment(plan, busy, entry);
+            auto completion = advance_rf_adjustment(plan, busy, switch_on, entry);
             if (completion && !plan.completion && !plan.adjustment_completion) {
                 plan.adjustment_completion = std::move(*completion);
             }
