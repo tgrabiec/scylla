@@ -579,6 +579,9 @@ async def test_migrated_group_is_not_resurrected_on_replay(manager: ScyllaCluste
     config = {
         # Keep the entries in the commitlog rather than in sstables.
         'commitlog_total_space_in_mb': 10000,
+        # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+        # keep system_traces on vnodes so its tablets don't carry any.
+        'tablets_mode_for_new_keyspaces': 'disabled',
     }
     cmdline = [
         '--logger-log-level', 'raft_commitlog_replay=debug',
@@ -672,6 +675,9 @@ async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager
         # The coordinator sleeps while the cleanup below is held. The load stats
         # refresh wakes it once the hold is lifted.
         'tablet_load_stats_refresh_interval_in_seconds': 1,
+        # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+        # keep system_traces on vnodes so its tablets don't carry any.
+        'tablets_mode_for_new_keyspaces': 'disabled',
     }
     cmdline = [
         '--logger-log-level', 'raft_commitlog_replay=debug',

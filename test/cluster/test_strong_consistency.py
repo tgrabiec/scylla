@@ -3726,7 +3726,9 @@ async def test_raft_group_torn_down_before_tablet_cleanup(manager: ScyllaCluster
     """
     logger.info("Bootstrapping cluster")
     cmdline = DEFAULT_CMDLINE + ['--logger-log-level', 'raft_topology=debug']
-    servers = await manager.servers_add(4, cmdline=cmdline, property_file=[
+    # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+    # keep system_traces on vnodes so its tablets don't carry any.
+    servers = await manager.servers_add(4, cmdline=cmdline, config={'tablets_mode_for_new_keyspaces': 'disabled'}, property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
         {'dc': 'dc1', 'rack': 'rack2'},
         {'dc': 'dc1', 'rack': 'rack3'},
@@ -3908,7 +3910,10 @@ async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClust
         # The replayer logs every raft batch it skips, and why.
         '--logger-log-level', 'commitlog_replayer=debug',
     ]
-    servers = await manager.servers_add(4, cmdline=cmdline, property_file=[
+    # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+    # keep system_traces on vnodes so its tablets don't carry any.
+    config = {'tablets_mode_for_new_keyspaces': 'disabled'}
+    servers = await manager.servers_add(4, config=config, cmdline=cmdline, property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
         {'dc': 'dc1', 'rack': 'rack2'},
         {'dc': 'dc1', 'rack': 'rack3'},

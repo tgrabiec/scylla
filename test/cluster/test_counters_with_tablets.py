@@ -105,7 +105,9 @@ async def test_counter_ids_reuse_in_single_rack(manager: ScyllaClusterManager, s
     may be used.
     """
     cmdline = ['--smp', '1', '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'storage_service=debug']
-    cfg = storage_config.get_cluster_cfg()
+    # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+    # keep system_traces on vnodes so its tablets don't carry any.
+    cfg = storage_config.get_cluster_cfg({"tablets_mode_for_new_keyspaces": "disabled"})
     servers = await manager.servers_add(3, config=cfg, cmdline=cmdline, property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
         {'dc': 'dc1', 'rack': 'rack1'},

@@ -748,8 +748,11 @@ async def test_restart_in_cleanup_stage_after_cleanup(manager: ScyllaClusterMana
     """
     keyspace_opts = storage_config.get_keyspace_opts(feature_config.get_keyspace_opts(
         "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}"))
+    # quiesce_topology waits for resize decisions, which never finish with balancing disabled;
+    # keep system_traces on vnodes so its tablets don't carry any.
     cfg = storage_config.get_cluster_cfg(
-        feature_config.get_cluster_cfg({'tablet_load_stats_refresh_interval_in_seconds': 1}))
+        feature_config.get_cluster_cfg({'tablet_load_stats_refresh_interval_in_seconds': 1,
+                                        'tablets_mode_for_new_keyspaces': 'disabled'}))
 
     servers = await manager.servers_add(2, config=cfg)
 
