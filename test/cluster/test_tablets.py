@@ -2609,13 +2609,16 @@ async def check_tablet_rebuild_with_repair(manager: ScyllaClusterManager, fail: 
         logs = []
         for s in servers:
             logs.append(await manager.server_open_log(s.server_id))
+        # Count only this rebuild, not the ones auto-RF ran adding r2 to system_traces.
+        marks = [await log.mark() for log in logs]
 
         logger.info(f"Adding replica to tablet, host {new_replica[0]}")
         # Adding a third replica breaks the replication constraints of an RF-rack-valid
         # keyspace, hence force=True.
         await manager.api.add_tablet_replica(servers[0].ip_addr, ks, "test", new_replica[0], new_replica[1], 0, force=True)
 
-        assert sum([len(await log.grep(rf'.*Will set tablet .* stage to rebuild_repair.*')) for log in logs]) == 1
+        assert sum([len(await log.grep(rf'.*Will set tablet .* stage to rebuild_repair.*', from_mark=mark))
+                    for log, mark in zip(logs, marks)]) == 1
 
         replicas = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
         logger.info(f"Tablet is now on [{replicas}]")

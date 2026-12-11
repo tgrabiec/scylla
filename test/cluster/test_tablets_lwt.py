@@ -404,11 +404,13 @@ async def test_lwt_state_is_preserved_on_tablet_rebuild(manager: ScyllaClusterMa
                                              config=cfg,
                                              cmdline=cmdline,
                                              property_file={'dc': 'my_dc', 'rack': 'rack1'})]
-        # Check we've actually run rebuild
+        # Check we've actually run rebuild. The replace also rebuilds n1's tablets of
+        # system_traces, so count only the rebuilds of the test table.
+        table_id = await manager.get_table_id(ks, "test")
         logs = []
         for s in servers:
             logs.append(await manager.server_open_log(s.server_id))
-        assert sum([len(await log.grep('Initiating repair phase of tablet rebuild')) for log in logs]) == 1
+        assert sum([len(await log.grep(f'Initiating repair phase of tablet rebuild .* tablet={table_id}:')) for log in logs]) == 1
 
         # Step 5. Do the SERIAL (paxos) read of c from {n3, n4}.
         await set_injection([servers[1]], 'paxos_error_before_save_promise')
