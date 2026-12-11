@@ -411,3 +411,94 @@ async def test_auto_rf_switched_off(manager: ScyllaClusterManager):
     assert [t.task_id for t in tasks if t.type == "adjust_rf_post_join"] == [adjustment]
     await check_auto_rf(manager, [n1, n3], AUDIT_KS, {"dc1": ["r1"]})
     await check_auto_rf(manager, [n1, n3], SYSTEM_TRACES_KS, {"dc1": ["r1"]})
+
+
+async def cloud_alter(cql, ks: str, rf: dict[str, int]) -> None:
+    """ALTER KEYSPACE `ks` to a numeric RF per DC, as Scylla Cloud does for system_traces."""
+    dcs = ", ".join(f"'{dc}': {n}" for dc, n in rf.items())
+    await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', {dcs}}}")
+
+
+NUMERIC_VS_RACK_LIST = "when the old value was a rack list"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_auto_rf_numeric_alter_while_the_last_rack_lags(manager: ScyllaClusterManager):
+    """
+    A numeric RF of 3, for 3 racks, is rejected while system_traces lists 2 of them because
+    adding the third lags behind the join of its node. Once the third rack is added, the same
+    ALTER is accepted and keeps the rack list.
+    """
+    servers = [await manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": rack}) for rack in ("r1", "r2")]
+    cql = manager.get_cql()
+    await check_auto_rf(manager, servers, SYSTEM_TRACES_KS, {"dc1": ["r1", "r2"]})
+    await manager.api.enable_injection(servers[0].ip_addr, "adjust_rf_post_join_pause", one_shot=True)
+    join_r3 = asyncio.create_task(manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r3"}))
+    await manager.api.wait_for_injection_enter(servers[0].ip_addr, "adjust_rf_post_join_pause", deadline=time.time() + 120)
+
+    with pytest.raises(Exception, match=NUMERIC_VS_RACK_LIST):
+        await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    assert await replication(cql, SYSTEM_TRACES_KS) == {"dc1": ["r1", "r2"]}
+
+    await manager.api.message_injection(servers[0].ip_addr, "adjust_rf_post_join_pause")
+    servers.append(await join_r3)
+    await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    await check_auto_rf(manager, servers, SYSTEM_TRACES_KS, {"dc1": ["r1", "r2", "r3"]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_auto_rf_numeric_alter_while_a_rack_is_being_added(manager: ScyllaClusterManager):
+    """
+    A numeric RF of 3, for 3 racks, is rejected while system_traces still lists 1 rack and the
+    RF change adding the second runs. Once the second and the third rack are added, the same
+    ALTER is accepted and keeps the rack list.
+    """
+    servers = [await manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r1"})]
+    cql = manager.get_cql()
+    await manager.api.enable_injection(servers[0].ip_addr, "determine_rf_change_actions_per_rack_throw", one_shot=False)
+    join_r2 = asyncio.create_task(manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r2"}))
+
+    async def ongoing_rf_changes(n):
+        rows = await cql.run_async("SELECT ongoing_rf_changes FROM system.topology WHERE key = 'topology'")
+        return bool(rows and rows[0].ongoing_rf_changes and len(rows[0].ongoing_rf_changes) >= n) or None
+    # r2's adjust_rf_post_join request and the keyspace_rf_change it started.
+    await wait_for(lambda: ongoing_rf_changes(2), time.time() + 120)
+    join_r3 = asyncio.create_task(manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r3"}))
+    # r3's adjust_rf_post_join request, waiting for the keyspace.
+    await wait_for(lambda: ongoing_rf_changes(3), time.time() + 120)
+
+    with pytest.raises(Exception, match=NUMERIC_VS_RACK_LIST):
+        await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    assert await replication(cql, SYSTEM_TRACES_KS) == {"dc1": ["r1"]}
+
+    await manager.api.disable_injection(servers[0].ip_addr, "determine_rf_change_actions_per_rack_throw")
+    servers += [await join_r2, await join_r3]
+    await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    await check_auto_rf(manager, servers, SYSTEM_TRACES_KS, {"dc1": ["r1", "r2", "r3"]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_auto_rf_numeric_alter_before_a_rack_is_added(manager: ScyllaClusterManager):
+    """
+    A numeric RF of 3, for 3 racks, is rejected while system_traces still lists 1 rack and the
+    adjust_rf_post_join request of the second has not started adding it; the request still adds
+    the rack. Once the third rack is added too, the same ALTER is accepted and keeps the rack list.
+    """
+    servers = [await manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r1"})]
+    cql = manager.get_cql()
+    await manager.api.enable_injection(servers[0].ip_addr, "adjust_rf_post_join_pause", one_shot=True)
+    join_r2 = asyncio.create_task(manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r2"}))
+    await manager.api.wait_for_injection_enter(servers[0].ip_addr, "adjust_rf_post_join_pause", deadline=time.time() + 120)
+
+    with pytest.raises(Exception, match=NUMERIC_VS_RACK_LIST):
+        await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    assert await replication(cql, SYSTEM_TRACES_KS) == {"dc1": ["r1"]}
+
+    await manager.api.message_injection(servers[0].ip_addr, "adjust_rf_post_join_pause")
+    servers.append(await join_r2)
+    servers.append(await manager.server_add(config=NO_AUDIT_CFG, property_file={"dc": "dc1", "rack": "r3"}))
+    await cloud_alter(cql, SYSTEM_TRACES_KS, {"dc1": 3})
+    await check_auto_rf(manager, servers, SYSTEM_TRACES_KS, {"dc1": ["r1", "r2", "r3"]})
