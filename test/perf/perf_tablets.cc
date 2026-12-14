@@ -9,6 +9,8 @@
 #include "utils/assert.hh"
 #include <fmt/ranges.h>
 #include <limits>
+#include <random>
+#include <unordered_set>
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/app-template.hh>
@@ -105,15 +107,39 @@ static future<> test_basic_operations(app_template& app) {
         if (nr_nodes < rf) {
             throw std::runtime_error(format("nodes ({}) must be >= rf ({})", nr_nodes, rf));
         }
+        const auto tokens_per_node = app.configuration()["tokens-per-node"].as<int>();
+        if (tokens_per_node < 1) {
+            throw std::runtime_error("tokens-per-node must be positive");
+        }
 
         const auto shard_count = this_smp_shard_count();
         topology_builder topo(e);
+        const auto initial_tokens = e.local_token_metadata_ptr()->sorted_tokens().size();
         std::vector<host_id> nodes;
         nodes.reserve(nr_nodes);
         for (int i = 0; i < nr_nodes; ++i) {
             nodes.push_back(topo.add_node(service::node_state::normal, shard_count));
         }
-        testlog.info("Added {} nodes to the topology", nodes.size());
+        // add_node() gives each node one token. Install the full ring in one
+        // command so each simulated join only rebuilds a small ring.
+        if (tokens_per_node > 1) {
+            topo.modify_topology([&] (service::topology_mutation_builder& builder) {
+                std::mt19937_64 rnd(0);
+                for (auto id : nodes) {
+                    std::unordered_set<dht::token> tokens;
+                    while (std::cmp_less(tokens.size(), tokens_per_node)) {
+                        tokens.insert(dht::token::from_int64(rnd()));
+                    }
+                    builder.with_node(raft::server_id(id.uuid()))
+                            .set("num_tokens", static_cast<uint32_t>(tokens_per_node))
+                            .set("tokens_string", sstring{})
+                            .set("tokens", tokens);
+                }
+            });
+        }
+        const auto ring_size = e.local_token_metadata_ptr()->sorted_tokens().size();
+        SCYLLA_ASSERT(ring_size == initial_tokens + nodes.size() * tokens_per_node);
+        testlog.info("Added {} nodes with {} tokens each, {} tokens in the ring", nodes.size(), tokens_per_node, ring_size);
 
         size_t total_tablets = 0;
 
@@ -234,12 +260,14 @@ static future<> test_basic_operations(app_template& app) {
             auto& group0_client = e.get_raft_group0_client();
             seastar::abort_source as;
             try {
+                const auto reloads = e.get_topology_state_machine().local().reload_count;
                 auto time_to_apply = duration_in_seconds([&] {
                     auto guard = group0_client.start_operation(as).get();
                     auto cmd = group0_client.prepare_command(
                             service::topology_change{.mutations{std::move(collected)}}, guard, "Apply whole tablet metadata");
                     group0_client.add_entry(std::move(cmd), std::move(guard), as).get();
                 });
+                SCYLLA_ASSERT(e.get_topology_state_machine().local().reload_count > reloads);
                 testlog.info("Applied whole tablet metadata to group0 in {:.6f} [ms]", time_to_apply.count() * 1000);
             } catch (const raft::command_is_too_big_error& ex) {
                 testlog.error("Could not apply tablet metadata to group0 as a single command: {}", ex);
@@ -307,6 +335,8 @@ int scylla_tablets_main(int argc, char** argv) {
             ("tables", bpo::value<int>()->default_value(8), "Number of tables to create.")
             ("tablets-per-table", bpo::value<int>()->default_value(16384), "Number of tablets per table.")
             ("rf", bpo::value<int>()->default_value(3), "Number of replicas per tablet.")
+            ("tokens-per-node", bpo::value<int>()->default_value(256),
+                    "Number of vnode tokens per added node in the topology used by group0.")
             ("nodes", bpo::value<int>()->default_value(0),
                     "Number of nodes to add to the topology and spread tablet replicas over "
                     "(0 = use rf). Must be >= rf.")
