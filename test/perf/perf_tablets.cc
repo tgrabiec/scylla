@@ -111,6 +111,10 @@ static future<> test_basic_operations(app_template& app) {
         if (tokens_per_node < 1) {
             throw std::runtime_error("tokens-per-node must be positive");
         }
+        const auto group0_iterations = app.configuration()["group0-iterations"].as<int>();
+        if (group0_iterations < 1) {
+            throw std::runtime_error("group0-iterations must be positive");
+        }
 
         const auto shard_count = this_smp_shard_count();
         topology_builder topo(e);
@@ -260,15 +264,19 @@ static future<> test_basic_operations(app_template& app) {
             auto& group0_client = e.get_raft_group0_client();
             seastar::abort_source as;
             try {
-                const auto reloads = e.get_topology_state_machine().local().reload_count;
-                auto time_to_apply = duration_in_seconds([&] {
-                    auto guard = group0_client.start_operation(as).get();
-                    auto cmd = group0_client.prepare_command(
-                            service::topology_change{.mutations{std::move(collected)}}, guard, "Apply whole tablet metadata");
-                    group0_client.add_entry(std::move(cmd), std::move(guard), as).get();
-                });
-                SCYLLA_ASSERT(e.get_topology_state_machine().local().reload_count > reloads);
-                testlog.info("Applied whole tablet metadata to group0 in {:.6f} [ms]", time_to_apply.count() * 1000);
+                for (int i = 0; i < group0_iterations; ++i) {
+                    // Copy the payload outside the timer only if we need it again.
+                    auto payload = i + 1 == group0_iterations ? std::move(collected) : collected;
+                    const auto reloads = e.get_topology_state_machine().local().reload_count;
+                    auto time_to_apply = duration_in_seconds([&] {
+                        auto guard = group0_client.start_operation(as).get();
+                        auto cmd = group0_client.prepare_command(
+                                service::topology_change{.mutations{std::move(payload)}}, guard, "Apply whole tablet metadata");
+                        group0_client.add_entry(std::move(cmd), std::move(guard), as).get();
+                    });
+                    SCYLLA_ASSERT(e.get_topology_state_machine().local().reload_count > reloads);
+                    testlog.info("Applied whole tablet metadata to group0 in {:.6f} [ms]", time_to_apply.count() * 1000);
+                }
             } catch (const raft::command_is_too_big_error& ex) {
                 testlog.error("Could not apply tablet metadata to group0 as a single command: {}", ex);
             }
@@ -337,6 +345,8 @@ int scylla_tablets_main(int argc, char** argv) {
             ("rf", bpo::value<int>()->default_value(3), "Number of replicas per tablet.")
             ("tokens-per-node", bpo::value<int>()->default_value(256),
                     "Number of vnode tokens per added node in the topology used by group0.")
+            ("group0-iterations", bpo::value<int>()->default_value(1),
+                    "Number of times to apply the same tablet metadata through group0.")
             ("nodes", bpo::value<int>()->default_value(0),
                     "Number of nodes to add to the topology and spread tablet replicas over "
                     "(0 = use rf). Must be >= rf.")
