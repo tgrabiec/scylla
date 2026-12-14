@@ -352,8 +352,8 @@ int scylla_tablets_main(int argc, char** argv) {
                     "(0 = use rf). Must be >= rf.")
             ("command-max-mutation-size-mb", bpo::value<size_t>()->default_value(service::group0_update_collector::default_max_mutation_size / MiB),
                     "Max in-memory size of a single mutation in the group0 command built via group0_update_collector (controls splitting).")
-            ("schema-commitlog-segment-size-mb", bpo::value<unsigned>()->default_value(0),
-                    "Override schema_commitlog_segment_size_in_mb (0 = leave the default). The group0 raft "
+            ("schema-commitlog-segment-size-mb", bpo::value<unsigned>()->default_value(256),
+                    "Override schema_commitlog_segment_size_in_mb (0 = use the server default). The group0 raft "
                     "command size limit is roughly a quarter of this, so raising it allows applying larger "
                     "tablet metadata commands as a single command (see SCYLLADB-2856).")
             ("verbose", "Enables standard logging")
