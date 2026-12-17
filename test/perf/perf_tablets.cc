@@ -86,6 +86,12 @@ future<table_id> add_table(cql_test_env& e, int tablet_count) {
     co_return id;
 }
 
+static void report_times(std::string_view what, std::vector<double> times) {
+    std::ranges::sort(times);
+    testlog.info("{}: min {:.6f} [ms], median {:.6f} [ms], max {:.6f} [ms] ({} iterations)",
+            what, times.front() * 1000, times[times.size() / 2] * 1000, times.back() * 1000, times.size());
+}
+
 static future<> test_basic_operations(app_template& app) {
     return do_with_cql_env_thread([&] (cql_test_env& e) {
         tablet_metadata tm;
@@ -192,6 +198,22 @@ static future<> test_basic_operations(app_template& app) {
 
         testlog.info("Cleared in {:.6f} [ms]", time_to_clear.count() * 1000);
 
+        const auto update_iterations = app.configuration()["update-iterations"].as<int>();
+        if (update_iterations < 2 || update_iterations % 2) {
+            throw std::runtime_error("update-iterations must be positive and even");
+        }
+        {
+            std::vector<double> copy_times;
+            std::vector<double> clear_times;
+            for (int i = 0; i < update_iterations; ++i) {
+                tablet_metadata c;
+                copy_times.push_back(duration_in_seconds([&] { c = tm.copy().get(); }).count());
+                clear_times.push_back(duration_in_seconds([&] { c.clear_gently().get(); }).count());
+            }
+            report_times("Repeated tablet_metadata copy", std::move(copy_times));
+            report_times("Repeated tablet_metadata clear", std::move(clear_times));
+        }
+
         auto time_to_save = duration_in_seconds([&] {
             save_tablet_metadata(e.local_db(), tm, api::new_timestamp()).get();
         });
@@ -280,6 +302,31 @@ static future<> test_basic_operations(app_template& app) {
             } catch (const raft::command_is_too_big_error& ex) {
                 testlog.error("Could not apply tablet metadata to group0 as a single command: {}", ex);
             }
+
+            // Change one tablet per command. The even iteration count restores the original replicas.
+            std::vector<double> update_times;
+            const auto& tmap = tm.get_tablet_map(ids.front());
+            const auto token = tmap.get_last_token(tmap.first_tablet());
+            const auto original = tmap.get_tablet_info(tmap.first_tablet()).replicas;
+            for (int i = 0; i < update_iterations; ++i) {
+                auto replicas = original;
+                if (i % 2 == 0 && shard_count > 1) {
+                    replicas.front().shard ^= 1;
+                }
+                const auto reloads = e.get_topology_state_machine().local().reload_count;
+                update_times.push_back(duration_in_seconds([&] {
+                    auto guard = group0_client.start_operation(as).get();
+                    replica::tablet_mutation_builder builder(guard.write_timestamp(), ids.front());
+                    builder.set_replicas(token, std::move(replicas));
+                    utils::chunked_vector<canonical_mutation> updates;
+                    updates.emplace_back(builder.build());
+                    auto cmd = group0_client.prepare_command(
+                            service::topology_change{.mutations{std::move(updates)}}, guard, "Change one tablet");
+                    group0_client.add_entry(std::move(cmd), std::move(guard), as).get();
+                }).count());
+                SCYLLA_ASSERT(e.get_topology_state_machine().local().reload_count > reloads);
+            }
+            report_times("Changed one tablet through group0", std::move(update_times));
         }
 
         auto&& tablets_table = e.local_db().find_column_family(db::system_keyspace::tablets());
@@ -347,6 +394,8 @@ int scylla_tablets_main(int argc, char** argv) {
                     "Number of vnode tokens per added node in the topology used by group0.")
             ("group0-iterations", bpo::value<int>()->default_value(1),
                     "Number of times to apply the same tablet metadata through group0.")
+            ("update-iterations", bpo::value<int>()->default_value(200),
+                    "Number of tablet_metadata copies, and of single-tablet changes through group0, to time. Must be even.")
             ("nodes", bpo::value<int>()->default_value(0),
                     "Number of nodes to add to the topology and spread tablet replicas over "
                     "(0 = use rf). Must be >= rf.")
