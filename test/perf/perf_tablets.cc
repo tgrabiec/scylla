@@ -11,6 +11,9 @@
 #include <limits>
 #include <random>
 #include <unordered_set>
+#include <unistd.h>
+#include <cstdio>
+#include <iostream>
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/app-template.hh>
@@ -378,6 +381,13 @@ static future<> test_basic_operations(app_template& app) {
         SCYLLA_ASSERT(tm == tm_full_reload);
 
         testlog.info("Tablet metadata reload:\nfull    {:>8.2f}ms\npartial {:>8.2f}ms", full_reload_duration.count(), partial_reload_duration.count());
+
+        // HACK: skip shutdown. Stopping the database is quadratic in the shard's compaction
+        // groups (SCYLLADB-7631) and takes ~35 min with 32k groups per shard.
+        std::cout.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        ::_exit(0);
     }, tablet_cql_test_config(app.configuration()["schema-commitlog-segment-size-mb"].as<unsigned>()));
 }
 
