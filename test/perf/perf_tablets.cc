@@ -359,6 +359,31 @@ static future<> test_basic_operations(app_template& app) {
                 testlog.error("Could not apply tablet metadata to group0 as a single command: {}", ex);
             }
 
+            // Clone token_metadata on every other shard, as a topology change does before
+            // installing it. Times until all shards have their clone.
+            {
+                std::vector<double> clone_times;
+                std::vector<double> clear_times;
+                std::vector<std::unique_ptr<token_metadata>> clones(smp::count);
+                const auto tm_ptr = e.local_token_metadata_ptr();
+                const token_metadata& tm0 = *tm_ptr;
+                for (int i = 0; i < update_iterations; ++i) {
+                    clone_times.push_back(duration_in_seconds([&] {
+                        smp::invoke_on_others([&] () -> future<> {
+                            clones[this_shard_id()] = std::make_unique<token_metadata>(co_await tm0.clone_async());
+                        }).get();
+                    }).count());
+                    clear_times.push_back(duration_in_seconds([&] {
+                        smp::invoke_on_others([&] () -> future<> {
+                            co_await clones[this_shard_id()]->clear_gently();
+                            clones[this_shard_id()].reset();
+                        }).get();
+                    }).count());
+                }
+                report_times("Cloned token_metadata on all shards", std::move(clone_times));
+                report_times("Cleared token_metadata clones on all shards", std::move(clear_times));
+            }
+
             // Change one tablet per command. The even iteration count restores the original replicas.
             std::vector<double> update_times;
             const auto& tmap = tm.get_tablet_map(ids.front());
