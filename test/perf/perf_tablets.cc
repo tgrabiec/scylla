@@ -21,6 +21,9 @@
 #include <seastar/core/thread.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/core/scheduling.hh>
+#include <seastar/core/with_scheduling_group.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 
 #include "locator/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"
@@ -47,6 +50,31 @@ using namespace replica;
 seastar::abort_source aborted;
 
 static const size_t MiB = 1 << 20;
+
+// Spins on the local shard until stopped, yielding at each preemption point.
+// The reactor polls smp queues only between tasks, so a message to a busy
+// shard waits for the end of the running task quota.
+class shard_hog {
+    bool _stop = false;
+    future<> _done = make_ready_future<>();
+
+    future<> run() {
+        while (!_stop) {
+            while (!need_preempt()) {
+            }
+            co_await coroutine::maybe_yield();
+        }
+    }
+public:
+    void start(scheduling_group sg) {
+        _stop = false;
+        _done = with_scheduling_group(sg, [this] { return run(); });
+    }
+    future<> stop() {
+        _stop = true;
+        return std::exchange(_done, make_ready_future<>());
+    }
+};
 
 static
 cql_test_config tablet_cql_test_config(unsigned schema_commitlog_segment_size_mb) {
@@ -154,6 +182,28 @@ static future<> test_basic_operations(app_template& app) {
         SCYLLA_ASSERT(ring_size == initial_tokens + nodes.size() * tokens_per_node);
         testlog.info("Added {} nodes with {} tokens each, {} tokens in the ring", nodes.size(), tokens_per_node, ring_size);
 
+        // With --busy-shards, hogs run during the cross-shard steps: the tablet_metadata
+        // copies, the token_metadata clones and the group0 commands. The hog's group has
+        // 1 share, so it takes CPU from the test only while the shard would otherwise be idle.
+        sharded<shard_hog> hogs;
+        hogs.start().get();
+        auto stop_hogs = defer([&] () noexcept { hogs.stop().get(); });
+        const bool busy_shards = app.configuration().contains("busy-shards");
+        std::optional<scheduling_group> hog_sg;
+        auto start_hogs = [&] {
+            if (!busy_shards) {
+                return;
+            }
+            if (!hog_sg) {
+                hog_sg = create_scheduling_group("perf_hog", 1).get();
+            }
+            hogs.invoke_on_all([sg = *hog_sg] (shard_hog& h) { h.start(sg); }).get();
+            testlog.info("Started a CPU hog on every shard");
+        };
+        auto pause_hogs = [&] {
+            hogs.invoke_on_all(&shard_hog::stop).get();
+        };
+
         size_t total_tablets = 0;
 
         std::vector<table_id> ids;
@@ -205,6 +255,7 @@ static future<> test_basic_operations(app_template& app) {
         if (update_iterations < 2 || update_iterations % 2) {
             throw std::runtime_error("update-iterations must be positive and even");
         }
+        start_hogs();
         {
             std::vector<double> copy_times;
             std::vector<double> clear_times;
@@ -216,6 +267,7 @@ static future<> test_basic_operations(app_template& app) {
             report_times("Repeated tablet_metadata copy", std::move(copy_times));
             report_times("Repeated tablet_metadata clear", std::move(clear_times));
         }
+        pause_hogs();
 
         auto time_to_save = duration_in_seconds([&] {
             save_tablet_metadata(e.local_db(), tm, api::new_timestamp()).get();
@@ -288,6 +340,7 @@ static future<> test_basic_operations(app_template& app) {
 
             auto& group0_client = e.get_raft_group0_client();
             seastar::abort_source as;
+            start_hogs();
             try {
                 for (int i = 0; i < group0_iterations; ++i) {
                     // Copy the payload outside the timer only if we need it again.
@@ -330,6 +383,7 @@ static future<> test_basic_operations(app_template& app) {
                 SCYLLA_ASSERT(e.get_topology_state_machine().local().reload_count > reloads);
             }
             report_times("Changed one tablet through group0", std::move(update_times));
+            pause_hogs();
         }
 
         auto&& tablets_table = e.local_db().find_column_family(db::system_keyspace::tablets());
@@ -415,6 +469,7 @@ int scylla_tablets_main(int argc, char** argv) {
                     "Override schema_commitlog_segment_size_in_mb (0 = use the server default). The group0 raft "
                     "command size limit is roughly a quarter of this, so raising it allows applying larger "
                     "tablet metadata commands as a single command (see SCYLLADB-2856).")
+            ("busy-shards", "Keep every shard busy with a low-priority CPU hog, so cross-shard calls wait for the target's task quota to end.")
             ("verbose", "Enables standard logging")
             ;
     return app.run(argc, argv, [&] {
