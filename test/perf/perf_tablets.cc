@@ -20,6 +20,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/reactor.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/with_scheduling_group.hh>
@@ -362,6 +363,10 @@ static future<> test_basic_operations(app_template& app) {
             // Clone token_metadata on every other shard, as a topology change does before
             // installing it. Times until all shards have their clone.
             {
+                if (auto settle = app.configuration()["settle-ms"].as<int>(); settle > 0) {
+                    testlog.info("Settling for {} ms", settle);
+                    seastar::sleep(std::chrono::milliseconds(settle)).get();
+                }
                 std::vector<double> clone_times;
                 std::vector<double> clear_times;
                 std::vector<std::unique_ptr<token_metadata>> clones(smp::count);
@@ -506,6 +511,9 @@ int scylla_tablets_main(int argc, char** argv) {
                     "Override schema_commitlog_segment_size_in_mb (0 = use the server default). The group0 raft "
                     "command size limit is roughly a quarter of this, so raising it allows applying larger "
                     "tablet metadata commands as a single command (see SCYLLADB-2856).")
+            ("settle-ms", bpo::value<int>()->default_value(0),
+                    "Sleep this long before cloning token_metadata on all shards, so background work "
+                    "left by the group0 writes (memtable flushes, compaction) finishes first.")
             ("busy-shards", "Keep every shard busy with a low-priority CPU hog, so cross-shard calls wait for the target's task quota to end.")
             ("verbose", "Enables standard logging")
             ;
