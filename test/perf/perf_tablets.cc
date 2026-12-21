@@ -367,11 +367,23 @@ static future<> test_basic_operations(app_template& app) {
                 std::vector<std::unique_ptr<token_metadata>> clones(smp::count);
                 const auto tm_ptr = e.local_token_metadata_ptr();
                 const token_metadata& tm0 = *tm_ptr;
+                // Generic, so that the branch which the build lacks isn't checked.
+                auto clone_on_others = [&] (const auto& tm) {
+                    if constexpr (requires { tm.share_for_other_shards(); }) {
+                        // Clone the way a topology change does, from members shared on this shard.
+                        auto shared = tm.share_for_other_shards().get();
+                        smp::invoke_on_others([&] () -> future<> {
+                            clones[this_shard_id()] = std::make_unique<token_metadata>(co_await tm.clone_async(shared[this_shard_id()]));
+                        }).get();
+                    } else {
+                        smp::invoke_on_others([&] () -> future<> {
+                            clones[this_shard_id()] = std::make_unique<token_metadata>(co_await tm.clone_async());
+                        }).get();
+                    }
+                };
                 for (int i = 0; i < update_iterations; ++i) {
                     clone_times.push_back(duration_in_seconds([&] {
-                        smp::invoke_on_others([&] () -> future<> {
-                            clones[this_shard_id()] = std::make_unique<token_metadata>(co_await tm0.clone_async());
-                        }).get();
+                        clone_on_others(tm0);
                     }).count());
                     clear_times.push_back(duration_in_seconds([&] {
                         smp::invoke_on_others([&] () -> future<> {
